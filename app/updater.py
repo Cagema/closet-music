@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -13,6 +15,11 @@ from version import REPO, __version__
 
 EXE_ASSET = "ClosetMusic.exe"
 SHA_ASSET = "ClosetMusic.exe.sha256"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
 
 
 def _parse(v: str) -> tuple[int, ...]:
@@ -30,10 +37,45 @@ def is_newer(candidate: str, current: str = __version__) -> bool:
         return False
 
 
+def _tag_from_redirect(timeout: float = 6.0) -> str | None:
+    """Версия последнего релиза без GitHub API: читаем редирект releases/latest.
+
+    Так нет лимита на запросы (60/час с одного IP), который ломает проверку
+    у пользователей за NAT.
+    """
+    url = f"https://github.com/{REPO}/releases/latest"
+    req = urllib.request.Request(url, headers={"User-Agent": "ClosetMusic"})
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            location = resp.headers.get("Location") or ""
+    except urllib.error.HTTPError as exc:
+        location = exc.headers.get("Location") or ""
+    except Exception:  # noqa: BLE001
+        return None
+
+    match = re.search(r"/releases/tag/([^/?#]+)", location or "")
+    return match.group(1).lstrip("v") if match else None
+
+
 def latest_release(timeout: float = 4.0) -> dict | None:
-    """Последний релиз: версия, страница, ссылки на файлы."""
+    """Последний релиз: версия, страница и ссылки на файлы."""
     if not REPO or "USERNAME" in REPO:
         return None
+
+    tag = _tag_from_redirect()
+    if tag:
+        base = f"https://github.com/{REPO}/releases"
+        return {
+            "version": tag,
+            "url": f"{base}/tag/v{tag}",
+            "exe_url": f"{base}/download/v{tag}/{EXE_ASSET}",
+            "sha_url": f"{base}/download/v{tag}/{SHA_ASSET}",
+            "current": __version__,
+            "newer": is_newer(tag),
+        }
+
+    # запасной путь: официальный API
     url = f"https://api.github.com/repos/{REPO}/releases/latest"
     req = urllib.request.Request(url, headers={"User-Agent": "ClosetMusic",
                                                "Accept": "application/vnd.github+json"})
@@ -43,18 +85,17 @@ def latest_release(timeout: float = 4.0) -> dict | None:
     except Exception:  # noqa: BLE001
         return None
 
-    tag = str(data.get("tag_name") or "").lstrip("v")
-    if not tag:
+    api_tag = str(data.get("tag_name") or "").lstrip("v")
+    if not api_tag:
         return None
-
     assets = {a.get("name"): a.get("browser_download_url") for a in data.get("assets", [])}
     return {
-        "version": tag,
+        "version": api_tag,
         "url": data.get("html_url") or "",
         "exe_url": assets.get(EXE_ASSET),
         "sha_url": assets.get(SHA_ASSET),
         "current": __version__,
-        "newer": is_newer(tag),
+        "newer": is_newer(api_tag),
     }
 
 
