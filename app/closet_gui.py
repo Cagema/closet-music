@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
 """
-closet_gui.py — окно «музыка из соседней комнаты».
-
-Две вкладки:
-  Файл     — выбрать трек и услышать приглушённую версию (A/B, сохранение).
-  Вживую   — обрабатывать звук, который идёт в виртуальный кабель (VB-Cable),
-             в реальном времени.
+closet_gui.py — окно «музыка из соседней комнаты» (режим реального времени).
 
     python closet_gui.py
     python closet_gui.py --selftest track.mp3     (проверка без окна)
@@ -284,23 +279,16 @@ def main() -> int:
         return 0 if ok else 1
 
     import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
-
-    import sounddevice as sd
+    from tkinter import messagebox, ttk
 
     class App(tk.Tk):
         def __init__(self) -> None:
             super().__init__()
             self.title(APP_TITLE)
-            self.geometry("700x560")
-            self.minsize(620, 520)
+            self.geometry("680x400")
+            self.minsize(600, 370)
             self.configure(bg="#1e1e24")
 
-            self.x: np.ndarray | None = None
-            self.fs = 44100
-            self.y: np.ndarray | None = None
-            self.busy = False
-            self.path: Path | None = None
             self.live = LiveEngine()
             self.proc_live = ProcessLiveEngine()
             self._sessions: list = []
@@ -314,23 +302,17 @@ def main() -> int:
             style.configure("Hint.TLabel", foreground="#9aa0aa", font=("Segoe UI", 9))
             style.configure("TButton", font=("Segoe UI", 10), padding=6)
             style.configure("Accent.TButton", font=("Segoe UI Semibold", 11))
-            style.configure("TNotebook", background="#1e1e24", borderwidth=0)
-            style.configure("TNotebook.Tab", font=("Segoe UI", 10), padding=(14, 6))
             style.configure("TFrame", background="#1e1e24")
+            style.configure("TRadiobutton", background="#1e1e24", foreground="#e6e6ea",
+                            font=("Segoe UI", 10))
 
             ttk.Label(self, text="Музыка из соседней комнаты", style="Title.TLabel") \
                 .pack(anchor="w", padx=16, pady=(14, 2))
             ttk.Label(self, text="Вечеринка в соседнем зале, а ты — в туалете, на кухне или за стеной.",
-                      style="Hint.TLabel").pack(anchor="w", padx=16, pady=(0, 10))
+                      style="Hint.TLabel").pack(anchor="w", padx=16, pady=(0, 8))
 
-            nb = ttk.Notebook(self)
-            nb.pack(fill="both", expand=True, padx=12, pady=(0, 12))
-            self.tab_file = ttk.Frame(nb)
-            self.tab_live = ttk.Frame(nb)
-            nb.add(self.tab_file, text="Файл")
-            nb.add(self.tab_live, text="Вживую")
-
-            self._build_file_tab()
+            self.tab_live = ttk.Frame(self)
+            self.tab_live.pack(fill="both", expand=True, padx=4, pady=(0, 8))
             self._build_live_tab()
 
             foot = ttk.Frame(self)
@@ -415,46 +397,6 @@ def main() -> int:
             if self._updating and self._upd_progress > 0:
                 self.upd_lbl.configure(text=f"Загрузка… {self._upd_progress * 100:.0f}%")
             self.after(250, self._poll_update_ui)
-
-        # ==============================================================
-        # вкладка «Файл»
-        # ==============================================================
-        def _build_file_tab(self) -> None:
-            root = self.tab_file
-            ttk.Button(root, text="Открыть файл…", command=self.open_file) \
-                .grid(row=0, column=0, sticky="w", padx=16, pady=(16, 0))
-            self.file_lbl = ttk.Label(root, text="файл не выбран", style="Hint.TLabel")
-            self.file_lbl.grid(row=0, column=1, columnspan=3, sticky="w", padx=(8, 16))
-
-            ttk.Label(root, text="Помещение:").grid(row=1, column=0, sticky="w", padx=16, pady=10)
-            self.preset_var = tk.StringVar(value="neighbor_wall")
-            self.preset_box = ttk.Combobox(
-                root, textvariable=self.preset_var, state="readonly",
-                values=[f"{k} — {PRESET_LABELS[k][0]}" for k in PRESETS], width=34)
-            self.preset_box.grid(row=1, column=1, columnspan=3, sticky="w", padx=(8, 16), pady=10)
-            self.preset_box.bind("<<ComboboxSelected>>", self.on_preset)
-            self.desc = ttk.Label(root, text=PRESET_LABELS["neighbor_wall"][1], style="Hint.TLabel")
-            self.desc.grid(row=2, column=1, columnspan=3, sticky="w", padx=(8, 16))
-
-            frame = ttk.Frame(root)
-            frame.grid(row=3, column=0, columnspan=4, sticky="w", padx=12, pady=18)
-            ttk.Button(frame, text="▶ Оригинал", command=lambda: self.play(False)).pack(side="left", padx=4)
-            ttk.Button(frame, text="▶ Обработано", style="Accent.TButton",
-                       command=lambda: self.play(True)).pack(side="left", padx=4)
-            ttk.Button(frame, text="A/B сравнение", command=self.play_ab).pack(side="left", padx=4)
-            ttk.Button(frame, text="■ Стоп", command=self.stop_play).pack(side="left", padx=4)
-
-            ttk.Label(root, text="Насколько тише оригинала:").grid(row=4, column=0, sticky="w", padx=16)
-            self.level_var = tk.DoubleVar(value=0.0)
-            ttk.Scale(root, from_=0, to=18, variable=self.level_var, orient="horizontal",
-                      command=self.on_level).grid(row=4, column=1, columnspan=2, sticky="ew", padx=8)
-            self.level_lbl = ttk.Label(root, text="0 дБ", width=8)
-            self.level_lbl.grid(row=4, column=3, sticky="w", padx=(0, 16))
-
-            ttk.Button(root, text="Сохранить WAV…", command=self.save) \
-                .grid(row=5, column=0, sticky="w", padx=12, pady=18)
-            self.status = ttk.Label(root, text="готов", style="Hint.TLabel")
-            self.status.grid(row=6, column=0, columnspan=4, sticky="w", padx=16)
 
         # ==============================================================
         # вкладка «Вживую»
@@ -630,109 +572,7 @@ def main() -> int:
                     self.live_hint.configure(text="")
             self.after(500, self._poll_live)
 
-        # ==============================================================
-        def preset_key(self) -> str:
-            return self.preset_var.get().split(" — ")[0]
-
-        def on_preset(self, _evt=None) -> None:
-            self.desc.configure(text=PRESET_LABELS[self.preset_key()][1])
-            self.y = None
-
-        def on_level(self, _evt=None) -> None:
-            self.level_lbl.configure(text=f"{self.level_var.get():.0f} дБ")
-
-        def open_file(self) -> None:
-            path = filedialog.askopenfilename(
-                title="Выбери аудиофайл",
-                filetypes=[("Аудио", "*.mp3 *.wav *.flac *.ogg *.m4a"), ("Все файлы", "*.*")])
-            if not path:
-                return
-            try:
-                x, fs = load_audio(Path(path))
-            except Exception as exc:  # noqa: BLE001
-                messagebox.showerror(APP_TITLE, f"Не смог прочитать файл:\n{exc}")
-                return
-            self.x, self.fs, self.path, self.y = x, fs, Path(path), None
-            self.file_lbl.configure(text=f"{Path(path).name}   ({len(x) / fs:.1f} с, {fs} Гц)")
-            self.status.configure(text="готов")
-
-        def ensure_processed(self, then) -> None:
-            if self.x is None:
-                messagebox.showinfo(APP_TITLE, "Сначала открой аудиофайл.")
-                return
-            if self.y is not None:
-                then()
-                return
-            if self.busy:
-                return
-            self.busy = True
-            self.status.configure(text="обрабатываю…")
-
-            def work() -> None:
-                try:
-                    y = process_track(self.x, self.fs, self.preset_key())
-                except Exception as exc:  # noqa: BLE001
-                    self.busy = False
-                    self.after(0, lambda: messagebox.showerror(APP_TITLE, f"Ошибка: {exc}"))
-                    return
-                self.y = y
-                self.busy = False
-                self.after(0, lambda: self.status.configure(text="готово"))
-                self.after(0, then)
-
-            threading.Thread(target=work, daemon=True).start()
-
-        def _leveled(self) -> np.ndarray:
-            return soft_clip(self.y * (10.0 ** (-self.level_var.get() / 20.0)), knee=0.95)
-
-        def play(self, processed: bool) -> None:
-            if processed:
-                self.ensure_processed(lambda: self._play(self._leveled()))
-            else:
-                if self.x is None:
-                    messagebox.showinfo(APP_TITLE, "Сначала открой аудиофайл.")
-                    return
-                self._play(self.x)
-
-        def _play(self, data: np.ndarray) -> None:
-            sd.stop()
-            sd.play(np.ascontiguousarray(data, dtype=np.float32), self.fs)
-            self.status.configure(text="играю…")
-
-        def play_ab(self) -> None:
-            if self.x is None:
-                messagebox.showinfo(APP_TITLE, "Сначала открой аудиофайл.")
-                return
-
-            def go() -> None:
-                n = min(len(self.x), int(8 * self.fs))
-                gap = np.zeros((int(0.7 * self.fs), 2))
-                self._play(np.concatenate([self.x[:n], gap, self._leveled()[:n]], axis=0))
-                self.status.configure(text="A/B: 8 с оригинала, пауза, 8 с обработанного")
-
-            self.ensure_processed(go)
-
-        def stop_play(self) -> None:
-            sd.stop()
-            self.status.configure(text="остановлено")
-
-        def save(self) -> None:
-            if self.y is None:
-                messagebox.showinfo(APP_TITLE, "Сначала нажми «Обработано», чтобы посчитать.")
-                return
-            out = filedialog.asksaveasfilename(
-                defaultextension=".wav", filetypes=[("WAV", "*.wav")],
-                initialfile=(self.path.stem + "_closet.wav") if self.path else "closet.wav")
-            if not out:
-                return
-            sf.write(out, self._leveled(), self.fs, subtype="PCM_24")
-            self.status.configure(text=f"сохранено: {Path(out).name}")
-
         def _on_close(self) -> None:
-            try:
-                sd.stop()
-            except Exception:  # noqa: BLE001
-                pass
             self.proc_live.stop()
             self.live.stop()
             self.destroy()
