@@ -1,10 +1,11 @@
 @echo off
-rem Local build: exe + zip in dist\. ASCII only (cmd parses in console codepage).
+rem Local build. ASCII only (cmd parses this file in the console codepage).
 chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
 set "PY=.venv\Scripts\python.exe"
+set "ICON=%CD%\assets\icon.ico"
 if not exist "%PY%" (
   echo [error] .venv not found. Create it first:
   echo   python -m venv .venv
@@ -16,9 +17,16 @@ if not exist "%PY%" (
 "%PY%" -m pip install --quiet --upgrade pyinstaller
 if errorlevel 1 goto :fail
 
+rem --- 1. folder build (used by the installer) ---
 "%PY%" -m PyInstaller --noconfirm --windowed --onedir --name ClosetMusic ^
-  --icon assets\icon.ico ^
-  --distpath dist --workpath build --specpath build ^
+  --icon "%ICON%" --distpath dist --workpath build --specpath build ^
+  --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch ^
+  app\closet_gui.py
+if errorlevel 1 goto :fail
+
+rem --- 2. single-file build (downloadable app + self-update) ---
+"%PY%" -m PyInstaller --noconfirm --onefile --windowed --name ClosetMusic ^
+  --icon "%ICON%" --distpath dist_onefile --workpath build_onefile --specpath build_onefile ^
   --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch ^
   app\closet_gui.py
 if errorlevel 1 goto :fail
@@ -29,9 +37,7 @@ if not exist "dist\ClosetMusic\sample" mkdir "dist\ClosetMusic\sample"
 copy /y "demo\src\cole_porter.ogg" "dist\ClosetMusic\sample\cole_porter.ogg" >nul
 copy /y "demo\ATTRIBUTION.md" "dist\ClosetMusic\sample\ATTRIBUTION.md" >nul
 
-powershell -NoProfile -Command "if (Test-Path ClosetMusic-win64.zip) { Remove-Item ClosetMusic-win64.zip }; Compress-Archive -Path 'dist\ClosetMusic' -DestinationPath 'ClosetMusic-win64.zip'"
-
-rem Установщик — если установлен Inno Setup 6
+rem --- 3. installer, if Inno Setup 6 is present ---
 set "ISCC=C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 if not exist "%ISCC%" set "ISCC=C:\Program Files\Inno Setup 6\ISCC.exe"
 if exist "%ISCC%" (
@@ -43,8 +49,14 @@ if exist "%ISCC%" (
   echo Inno Setup 6 not found - installer skipped.
 )
 
+rem --- 4. checksum for the single-file build ---
+powershell -NoProfile -Command "$exe='dist_onefile\ClosetMusic.exe'; if (!(Test-Path $exe)) { exit 1 }; $h=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLower(); \"$h  ClosetMusic.exe\" | Out-File -Encoding ascii 'dist_onefile\ClosetMusic.exe.sha256'; Write-Host \"sha256: $h\""
+
 echo.
-echo Done: dist\ClosetMusic\ClosetMusic.exe and ClosetMusic-win64.zip
+echo Done:
+echo   dist_onefile\ClosetMusic.exe        (one file, ready to share)
+echo   dist\ClosetMusic\ClosetMusic.exe    (folder build)
+echo   dist\ClosetMusicSetup.exe           (if Inno Setup installed)
 goto :eof
 
 :fail

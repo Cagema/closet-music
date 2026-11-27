@@ -1,10 +1,18 @@
-"""Проверка обновлений через GitHub Releases."""
+"""Проверка и установка обновлений через GitHub Releases."""
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
+import sys
+import tempfile
 import urllib.request
+from pathlib import Path
 
 from version import REPO, __version__
+
+EXE_ASSET = "ClosetMusic.exe"
+SHA_ASSET = "ClosetMusic.exe.sha256"
 
 
 def _parse(v: str) -> tuple[int, ...]:
@@ -15,8 +23,15 @@ def _parse(v: str) -> tuple[int, ...]:
     return tuple(parts)
 
 
-def latest_release(timeout: float = 3.0) -> dict | None:
-    """Последний релиз или None, если проверить не удалось."""
+def is_newer(candidate: str, current: str = __version__) -> bool:
+    try:
+        return _parse(candidate) > _parse(current)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def latest_release(timeout: float = 4.0) -> dict | None:
+    """Последний релиз: версия, страница, ссылки на файлы."""
     if not REPO or "USERNAME" in REPO:
         return None
     url = f"https://api.github.com/repos/{REPO}/releases/latest"
@@ -27,14 +42,112 @@ def latest_release(timeout: float = 3.0) -> dict | None:
             data = json.load(resp)
     except Exception:  # noqa: BLE001
         return None
+
     tag = str(data.get("tag_name") or "").lstrip("v")
     if not tag:
         return None
-    return {"version": tag, "url": data.get("html_url") or "", "current": __version__}
+
+    assets = {a.get("name"): a.get("browser_download_url") for a in data.get("assets", [])}
+    return {
+        "version": tag,
+        "url": data.get("html_url") or "",
+        "exe_url": assets.get(EXE_ASSET),
+        "sha_url": assets.get(SHA_ASSET),
+        "current": __version__,
+        "newer": is_newer(tag),
+    }
 
 
-def is_newer(candidate: str, current: str = __version__) -> bool:
+# ----------------------------------------------------------------------
+def download(url: str, dest: Path, progress=None, timeout: float = 20.0) -> Path:
+    """Скачать файл с прогрессом (progress(0..1))."""
+    req = urllib.request.Request(url, headers={"User-Agent": "ClosetMusic"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest, "wb") as fh:
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        while True:
+            chunk = resp.read(262144)
+            if not chunk:
+                break
+            fh.write(chunk)
+            done += len(chunk)
+            if progress and total:
+                progress(min(done / total, 1.0))
+    return dest
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def expected_sha(sha_url: str) -> str | None:
     try:
-        return _parse(candidate) > _parse(current)
+        req = urllib.request.Request(sha_url, headers={"User-Agent": "ClosetMusic"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            text = resp.read().decode("utf-8", "replace").strip()
+        return text.split()[0].lower() or None
     except Exception:  # noqa: BLE001
-        return False
+        return None
+
+
+# ----------------------------------------------------------------------
+def can_self_update() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
+def old_exe_path() -> Path:
+    exe = Path(sys.executable)
+    return exe.with_name(exe.stem + ".old.exe")
+
+
+def cleanup_old() -> None:
+    """Удалить прошлую версию, которая осталась после обновления."""
+    old = old_exe_path()
+    try:
+        if old.exists():
+            old.unlink()
+    except OSError:
+        pass
+
+
+def apply_update(new_exe: Path) -> None:
+    """Заменить текущий exe скачанным. Работает для запущенного файла:
+    он переименовывается, а на его место кладётся новый."""
+    if not can_self_update():
+        raise RuntimeError("обновление доступно только в собранном приложении")
+
+    exe = Path(sys.executable)
+    old = old_exe_path()
+    try:
+        if old.exists():
+            old.unlink()
+    except OSError:
+        pass
+
+    exe.rename(old)  # переименование запущенного exe разрешено
+    try:
+        shutil.move(str(new_exe), str(exe))
+    except Exception:
+        old.rename(exe)  # откат, чтобы не остаться без приложения
+        raise
+
+
+def download_update(rel: dict, progress=None) -> Path:
+    """Скачать и проверить новую версию. Возвращает путь к скачанному exe."""
+    url = rel.get("exe_url")
+    if not url:
+        raise RuntimeError("в релизе нет файла приложения")
+    tmp = Path(tempfile.mkdtemp(prefix="closet_update_")) / EXE_ASSET
+    download(url, tmp, progress=progress)
+
+    if tmp.stat().st_size < 5 * 1024 * 1024:
+        raise RuntimeError("скачанный файл подозрительно мал")
+
+    want = expected_sha(rel["sha_url"]) if rel.get("sha_url") else None
+    if want and sha256(tmp) != want:
+        raise RuntimeError("контрольная сумма не совпала — файл повреждён")
+    return tmp

@@ -36,12 +36,33 @@ jobs:
           Write-Host "version.py=$ver tag=$tag"
           if ($ver -ne $tag) { throw "Версия в app/version.py ($ver) не совпадает с тегом ($tag)" }
 
-      - name: Build
+      - name: Build (folder, для установщика)
         run: >
           python -m PyInstaller --noconfirm --windowed --onedir --name ClosetMusic
           --icon assets/icon.ico
           --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch
           app/closet_gui.py
+
+      - name: Build (один файл, для скачивания и автообновления)
+        run: >
+          python -m PyInstaller --noconfirm --onefile --windowed --name ClosetMusic
+          --icon assets/icon.ico --distpath dist_onefile
+          --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch
+          app/closet_gui.py
+
+      - name: Check single-file build
+        shell: pwsh
+        run: |
+          $exe = "dist_onefile/ClosetMusic.exe"
+          if (!(Test-Path $exe)) { throw "нет $exe" }
+          $size = (Get-Item $exe).Length / 1MB
+          Write-Host ("одним файлом: {0:N1} МБ" -f $size)
+          if ($size -lt 20) { throw "подозрительно маленький exe: $size МБ" }
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "собранный exe не запускается (--version)" }
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  ClosetMusic.exe" | Out-File -Encoding ascii "dist_onefile/ClosetMusic.exe.sha256"
+          Write-Host "sha256: $hash"
 
       - name: Prepare package
         shell: pwsh
@@ -66,23 +87,6 @@ jobs:
             throw
           }
 
-      - name: Zip
-        shell: pwsh
-        run: |
-          $zip = "ClosetMusic-win64.zip"
-          if (Test-Path $zip) { Remove-Item $zip -Force }
-          $sevenZip = "C:\Program Files\7-Zip\7z.exe"
-          if (Test-Path $sevenZip) {
-            Write-Host "архивирую через 7-Zip"
-            & $sevenZip a -tzip -mx=5 $zip ".\dist\ClosetMusic" | Select-Object -Last 3 | Write-Host
-            if ($LASTEXITCODE -ne 0) { throw "7-Zip вернул $LASTEXITCODE" }
-          } else {
-            Write-Host "архивирую через Compress-Archive"
-            Compress-Archive -Path "dist/ClosetMusic" -DestinationPath $zip -CompressionLevel Optimal
-          }
-          if (!(Test-Path $zip)) { throw "архив не создан" }
-          Write-Host ("размер архива: {0:N1} МБ" -f ((Get-Item $zip).Length / 1MB))
-
       - name: Build installer
         id: installer
         continue-on-error: true
@@ -100,10 +104,12 @@ jobs:
           if (!(Test-Path "dist\ClosetMusicSetup.exe")) { throw "установщик не создан" }
           Write-Host ("размер установщика: {0:N1} МБ" -f ((Get-Item "dist\ClosetMusicSetup.exe").Length / 1MB))
 
-      - name: Upload portable zip
+      - name: Upload single-file app
         uses: softprops/action-gh-release@v2
         with:
-          files: ClosetMusic-win64.zip
+          files: |
+            dist_onefile/ClosetMusic.exe
+            dist_onefile/ClosetMusic.exe.sha256
           generate_release_notes: true
 
       - name: Upload installer

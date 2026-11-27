@@ -13,6 +13,7 @@ closet_gui.py — окно «музыка из соседней комнаты»
 from __future__ import annotations
 
 import queue
+import subprocess
 import sys
 import threading
 import webbrowser
@@ -26,7 +27,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from live_dsp import StreamRoom  # noqa: E402
 from loudness import gain_to_match  # noqa: E402
 from render_room import PRESETS, load_audio, render, soft_clip  # noqa: E402
-from updater import is_newer, latest_release  # noqa: E402
+from updater import (apply_update, can_self_update, cleanup_old, download_update,  # noqa: E402
+                     latest_release)
 from version import __version__  # noqa: E402
 
 APP_TITLE = "Closet Music — музыка из соседней комнаты"
@@ -220,7 +222,47 @@ class LiveEngine:
 
 
 # ----------------------------------------------------------------------
+def self_update(no_restart: bool = False) -> int:
+    """Обновить приложение из последнего релиза (для запуска из консоли)."""
+    rel = latest_release()
+    if rel is None:
+        print("не удалось проверить обновления (нет сети или репозитория)")
+        return 1
+    if not rel.get("newer"):
+        print(f"уже последняя версия: {__version__}")
+        return 0
+
+    print(f"обновление: {__version__} -> {rel['version']}")
+    state = {"pct": -1}
+
+    def progress(f: float) -> None:
+        pct = int(f * 100)
+        if pct != state["pct"]:
+            state["pct"] = pct
+            print(f"\r  {pct:3d}%", end="", flush=True)
+
+    try:
+        new_exe = download_update(rel, progress=progress)
+        apply_update(new_exe)
+    except Exception as exc:  # noqa: BLE001
+        print(f"\nошибка: {exc}")
+        return 1
+
+    print("\nготово")
+    if not no_restart:
+        subprocess.Popen([sys.executable, "--updated"])
+    return 0
+
+
 def main() -> int:
+    if "--version" in sys.argv:
+        print(__version__)
+        return 0
+    if "--self-update" in sys.argv:
+        return self_update(no_restart="--no-restart" in sys.argv)
+    if "--updated" in sys.argv:
+        cleanup_old()
+
     if len(sys.argv) > 2 and sys.argv[1] == "--selftest":
         return selftest(Path(sys.argv[2]))
     if len(sys.argv) > 1 and sys.argv[1] == "--selftest-live":
@@ -291,25 +333,77 @@ def main() -> int:
             foot = ttk.Frame(self)
             foot.pack(fill="x", padx=16, pady=(0, 10))
             ttk.Label(foot, text=f"v{__version__}", style="Hint.TLabel").pack(side="left")
-            self._upd_url = ""
+            self._rel: dict | None = None
+            self._upd_mode = ""
+            self._upd_progress = 0.0
+            self._updating = False
             self.upd_lbl = ttk.Label(foot, text="", style="Hint.TLabel", cursor="hand2")
             self.upd_lbl.pack(side="right")
             self.upd_lbl.bind("<Button-1>", self._open_update)
 
             self.protocol("WM_DELETE_WINDOW", self._on_close)
             threading.Thread(target=self._check_updates, daemon=True).start()
+            self.after(250, self._poll_update_ui)
 
         # ------------------------------------------------------------------
         def _check_updates(self) -> None:
             rel = latest_release()
-            if rel and is_newer(rel["version"]):
-                self._upd_url = rel["url"]
-                text = f"Доступна версия {rel['version']} — скачать"
-                self.after(0, lambda: self.upd_lbl.configure(text=text))
+            if rel and rel.get("newer"):
+                self.after(0, lambda: self._show_update(rel))
+
+        def _show_update(self, rel: dict) -> None:
+            self._rel = rel
+            if rel.get("exe_url") and can_self_update():
+                self._upd_mode = "self"
+                self.upd_lbl.configure(text=f"Обновить до {rel['version']}", foreground="#8ad39a")
+            else:
+                self._upd_mode = "browser"
+                self.upd_lbl.configure(text=f"Доступна версия {rel['version']} — скачать",
+                                       foreground="#9aa0aa")
 
         def _open_update(self, _evt=None) -> None:
-            if self._upd_url:
-                webbrowser.open(self._upd_url)
+            if self._updating or not self._rel:
+                return
+            if self._upd_mode == "browser":
+                webbrowser.open(self._rel["url"])
+                return
+            if not messagebox.askyesno(
+                    APP_TITLE,
+                    f"Скачать версию {self._rel['version']} и перезапустить приложение?\n\n"
+                    "Текущая версия сохранится рядом как ClosetMusic.old.exe "
+                    "и будет удалена при следующем запуске."):
+                return
+
+            self._updating = True
+            self.upd_lbl.configure(text="Загрузка… 0%")
+
+            def work() -> None:
+                try:
+                    new_exe = download_update(
+                        self._rel, progress=lambda f: setattr(self, "_upd_progress", f))
+                    self.after(0, lambda: self.upd_lbl.configure(text="Устанавливаю…"))
+                    apply_update(new_exe)
+                except Exception as exc:  # noqa: BLE001
+                    self._updating = False
+                    self.after(0, lambda: self.upd_lbl.configure(
+                        text="Не удалось обновиться — скачать вручную", foreground="#d98c8c"))
+                    self.after(0, lambda: messagebox.showerror(
+                        APP_TITLE, f"Обновление не удалось:\n{exc}\n\n"
+                                   f"Скачать вручную: {self._rel['url']}"))
+                    return
+                self.after(0, self._restart_after_update)
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def _restart_after_update(self) -> None:
+            subprocess.Popen([sys.executable, "--updated"])
+            self.upd_lbl.configure(text="Обновлено, перезапуск…")
+            self._on_close()
+
+        def _poll_update_ui(self) -> None:
+            if self._updating and self._upd_progress > 0:
+                self.upd_lbl.configure(text=f"Загрузка… {self._upd_progress * 100:.0f}%")
+            self.after(250, self._poll_update_ui)
 
         # ==============================================================
         # вкладка «Файл»

@@ -7,7 +7,9 @@ venv/
 
 # --- сборка ---
 build/
+build_onefile/
 dist/
+dist_onefile/
 *.spec
 ClosetMusic-win64.zip
 ClosetMusic-win64/
