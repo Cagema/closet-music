@@ -22,7 +22,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install numpy scipy soundfile sounddevice pyaudiowpatch pillow pyinstaller
+          python -m pip install numpy scipy soundfile sounddevice pyaudiowpatch pillow pyinstaller
 
       - name: Verify version matches tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -34,20 +34,43 @@ jobs:
           if ($ver -ne $tag) { throw "Версия в app/version.py ($ver) не совпадает с тегом ($tag)" }
 
       - name: Build
-        run: |
-          pyinstaller --noconfirm --windowed --onedir --name ClosetMusic `
-            --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch `
-            app\closet_gui.py
+        run: >
+          python -m PyInstaller --noconfirm --windowed --onedir --name ClosetMusic
+          --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch
+          app/closet_gui.py
 
-      - name: Package
+      - name: Prepare package
         shell: pwsh
         run: |
-          Copy-Item README.md dist\ClosetMusic\README.txt
-          New-Item -ItemType Directory -Force dist\ClosetMusic\sample | Out-Null
-          python app\make_demo.py dist\ClosetMusic\sample\demo_loop.wav
-          Copy-Item demo\src\cole_porter.ogg dist\ClosetMusic\sample\cole_porter.ogg
-          Copy-Item demo\ATTRIBUTION.md dist\ClosetMusic\sample\ATTRIBUTION.md
-          Compress-Archive -Path dist\ClosetMusic -DestinationPath ClosetMusic-win64.zip
+          $dst = "dist/ClosetMusic"
+          if (!(Test-Path $dst)) { throw "PyInstaller не создал $dst" }
+          Copy-Item README.md "$dst/README.txt"
+          New-Item -ItemType Directory -Force "$dst/sample" | Out-Null
+          python app/make_demo.py "$dst/sample/demo_loop.wav"
+          if ($LASTEXITCODE -ne 0) { throw "make_demo упал с кодом $LASTEXITCODE" }
+          Copy-Item demo/src/cole_porter.ogg "$dst/sample/cole_porter.ogg"
+          Copy-Item demo/ATTRIBUTION.md "$dst/sample/ATTRIBUTION.md"
+          Get-ChildItem $dst | Select-Object Name | Format-Table | Out-String | Write-Host
+          $count = (Get-ChildItem $dst -Recurse -File).Count
+          Write-Host "файлов в пакете: $count"
+          if ($count -lt 100) { throw "подозрительно мало файлов: $count" }
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          $zip = "ClosetMusic-win64.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          $sevenZip = "C:\Program Files\7-Zip\7z.exe"
+          if (Test-Path $sevenZip) {
+            Write-Host "архивирую через 7-Zip"
+            & $sevenZip a -tzip -mx=5 $zip ".\dist\ClosetMusic" | Select-Object -Last 3 | Write-Host
+            if ($LASTEXITCODE -ne 0) { throw "7-Zip вернул $LASTEXITCODE" }
+          } else {
+            Write-Host "архивирую через Compress-Archive"
+            Compress-Archive -Path "dist/ClosetMusic" -DestinationPath $zip -CompressionLevel Optimal
+          }
+          if (!(Test-Path $zip)) { throw "архив не создан" }
+          Write-Host ("размер архива: {0:N1} МБ" -f ((Get-Item $zip).Length / 1MB))
 
       - name: Upload release
         uses: softprops/action-gh-release@v2
