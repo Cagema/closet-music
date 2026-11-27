@@ -10,6 +10,8 @@ build/
 build_onefile/
 dist/
 dist_onefile/
+dist_test/
+build_test/
 *.spec
 ClosetMusic-win64.zip
 ClosetMusic-win64/
