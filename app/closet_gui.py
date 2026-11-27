@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from live_dsp import StreamRoom  # noqa: E402
 from loudness import gain_to_match  # noqa: E402
+from process_live import ProcessLiveEngine, list_audio_sessions  # noqa: E402
 from render_room import PRESETS, load_audio, render, soft_clip  # noqa: E402
 from updater import (apply_update, can_self_update, cleanup_old, download_update,  # noqa: E402
                      latest_release)
@@ -301,6 +302,8 @@ def main() -> int:
             self.busy = False
             self.path: Path | None = None
             self.live = LiveEngine()
+            self.proc_live = ProcessLiveEngine()
+            self._sessions: list = []
 
             style = ttk.Style(self)
             style.theme_use("clam")
@@ -460,80 +463,161 @@ def main() -> int:
             root = self.tab_live
             ttk.Label(root, text="Обрабатывать звук в реальном времени",
                       font=("Segoe UI Semibold", 12), background="#1e1e24",
-                      foreground="#ffffff").grid(row=0, column=0, columnspan=3, sticky="w",
-                                                 padx=16, pady=(16, 2))
-            ttk.Label(root, text="Источник — звук, который идёт в виртуальный кабель (VB-Cable).\n"
-                                 "Направь туда плеер: Параметры → Система → Звук → Микшер громкости →\n"
-                                 "у нужного приложения выбери «CABLE Input».",
-                      style="Hint.TLabel", justify="left") \
-                .grid(row=1, column=0, columnspan=3, sticky="w", padx=16, pady=(0, 12))
+                      foreground="#ffffff").grid(row=0, column=0, columnspan=4, sticky="w",
+                                                 padx=16, pady=(14, 4))
 
-            ttk.Label(root, text="Источник:").grid(row=2, column=0, sticky="w", padx=16)
-            self.src_var = tk.StringVar(value="CABLE Input")
-            self.src_box = ttk.Combobox(root, textvariable=self.src_var, state="readonly", width=44)
-            self.src_box.grid(row=2, column=1, columnspan=2, sticky="w", padx=(8, 16), pady=6)
+            ttk.Label(root, text="Режим:").grid(row=1, column=0, sticky="w", padx=16, pady=4)
+            self.live_mode_var = tk.StringVar(value="process")
+            mode_frame = ttk.Frame(root)
+            mode_frame.grid(row=1, column=1, columnspan=3, sticky="w", padx=8, pady=4)
+            ttk.Radiobutton(mode_frame, text="Без драйвера (приложение)",
+                            variable=self.live_mode_var, value="process",
+                            command=self._on_live_mode).pack(side="left", padx=(0, 12))
+            ttk.Radiobutton(mode_frame, text="Виртуальный кабель (VB-Cable)",
+                            variable=self.live_mode_var, value="cable",
+                            command=self._on_live_mode).pack(side="left")
 
-            ttk.Label(root, text="Помещение:").grid(row=3, column=0, sticky="w", padx=16)
+            self.live_desc = ttk.Label(root, text="", style="Hint.TLabel", justify="left",
+                                       wraplength=630)
+            self.live_desc.grid(row=2, column=0, columnspan=4, sticky="w", padx=16, pady=(2, 8))
+
+            self.src_lbl = ttk.Label(root, text="Приложение:")
+            self.src_lbl.grid(row=3, column=0, sticky="w", padx=16)
+            self.src_var = tk.StringVar(value="")
+            self.src_box = ttk.Combobox(root, textvariable=self.src_var, state="readonly", width=40)
+            self.src_box.grid(row=3, column=1, columnspan=2, sticky="w", padx=(8, 4), pady=6)
+            self.refresh_btn = ttk.Button(root, text="↻", width=3, command=self._refresh_live_sources)
+            self.refresh_btn.grid(row=3, column=3, sticky="w", padx=(0, 16))
+
+            ttk.Label(root, text="Помещение:").grid(row=4, column=0, sticky="w", padx=16)
             self.live_preset_var = tk.StringVar(
                 value="neighbor_wall — " + PRESET_LABELS["neighbor_wall"][0])
-            ttk.Combobox(root, textvariable=self.live_preset_var, state="readonly", width=44,
-                         values=[f"{k} — {PRESET_LABELS[k][0]}" for k in PRESETS]) \
-                .grid(row=3, column=1, columnspan=2, sticky="w", padx=(8, 16), pady=6)
+            live_preset_box = ttk.Combobox(
+                root, textvariable=self.live_preset_var, state="readonly", width=44,
+                values=[f"{k} — {PRESET_LABELS[k][0]}" for k in PRESETS])
+            live_preset_box.grid(row=4, column=1, columnspan=3, sticky="w", padx=(8, 16), pady=6)
+            live_preset_box.bind("<<ComboboxSelected>>", self._on_live_params_changed)
 
-            ttk.Label(root, text="Тише на:").grid(row=4, column=0, sticky="w", padx=16)
+            ttk.Label(root, text="Тише на:").grid(row=5, column=0, sticky="w", padx=16)
             self.live_level = tk.DoubleVar(value=0.0)
-            ttk.Scale(root, from_=0, to=18, variable=self.live_level, orient="horizontal") \
-                .grid(row=4, column=1, sticky="ew", padx=8, pady=6)
+            ttk.Scale(root, from_=0, to=18, variable=self.live_level, orient="horizontal",
+                      command=self._on_live_params_changed) \
+                .grid(row=5, column=1, columnspan=2, sticky="ew", padx=8, pady=6)
             self.live_level_lbl = ttk.Label(root, text="0 дБ", width=8)
-            self.live_level_lbl.grid(row=4, column=2, sticky="w", padx=(0, 16))
+            self.live_level_lbl.grid(row=5, column=3, sticky="w", padx=(0, 16))
             self.live_level.trace_add("write", lambda *_: self.live_level_lbl.configure(
                 text=f"{self.live_level.get():.0f} дБ"))
 
             btns = ttk.Frame(root)
-            btns.grid(row=5, column=0, columnspan=3, sticky="w", padx=12, pady=16)
+            btns.grid(row=6, column=0, columnspan=4, sticky="w", padx=12, pady=14)
             self.live_btn = ttk.Button(btns, text="▶ Включить", style="Accent.TButton",
                                        command=self.toggle_live)
             self.live_btn.pack(side="left", padx=4)
 
             self.live_status = ttk.Label(root, text="выключено", style="Hint.TLabel")
-            self.live_status.grid(row=6, column=0, columnspan=3, sticky="w", padx=16)
+            self.live_status.grid(row=7, column=0, columnspan=4, sticky="w", padx=16)
 
             self.live_hint = ttk.Label(root, text="", style="Hint.TLabel", justify="left",
                                        wraplength=620)
-            self.live_hint.grid(row=7, column=0, columnspan=3, sticky="w", padx=16, pady=(8, 0))
+            self.live_hint.grid(row=8, column=0, columnspan=4, sticky="w", padx=16, pady=(8, 0))
 
-            try:
-                names = LiveEngine.loopback_devices()
-                self.src_box["values"] = names
-                for n in names:
-                    if "cable" in n.lower():
-                        self.src_var.set(n)
-                        break
-                if names and self.src_var.get() == "CABLE Input":
-                    self.src_var.set(names[0])
-            except Exception:  # noqa: BLE001
-                self.live_hint.configure(text="Не удалось получить список устройств.")
-
+            self._on_live_mode()
             self.after(500, self._poll_live)
 
+        def _on_live_mode(self) -> None:
+            if self.live_mode_var.get() == "process":
+                self.src_lbl.configure(text="Приложение:")
+                self.live_desc.configure(
+                    text="Перехват звука выбранного приложения через WASAPI Process Loopback "
+                         "без установки драйверов. Включи музыку в плеере и нажми ↻."
+                )
+            else:
+                self.src_lbl.configure(text="Источник:")
+                self.live_desc.configure(
+                    text="Источник — звук из виртуального кабеля (VB-Cable). "
+                         "Направь плеер в «CABLE Input» через Микшер громкости Windows."
+                )
+            self._refresh_live_sources()
+
+        def _refresh_live_sources(self) -> None:
+            self.live_hint.configure(text="")
+            if self.live_mode_var.get() == "process":
+                try:
+                    self._sessions = list_audio_sessions()
+                    vals = [f"{s.name} (pid {s.pid})" for s in self._sessions]
+                    self.src_box["values"] = vals
+                    if vals:
+                        if self.src_var.get() not in vals:
+                            self.src_var.set(vals[0])
+                    else:
+                        self.src_var.set("")
+                        self.live_hint.configure(
+                            text="Активных аудиосессий не найдено. Запусти музыку в плеере и нажми ↻.")
+                except Exception as exc:  # noqa: BLE001
+                    self.live_hint.configure(text=f"Не удалось получить список процессов: {exc}")
+            else:
+                try:
+                    names = LiveEngine.loopback_devices()
+                    self.src_box["values"] = names
+                    picked = False
+                    for n in names:
+                        if "cable" in n.lower():
+                            self.src_var.set(n)
+                            picked = True
+                            break
+                    if not picked and names:
+                        self.src_var.set(names[0])
+                except Exception:  # noqa: BLE001
+                    self.live_hint.configure(text="Не удалось получить список устройств.")
+
+        def _on_live_params_changed(self, _evt=None) -> None:
+            preset = self.live_preset_var.get().split(" — ")[0]
+            if self.proc_live.running:
+                self.proc_live.update_params(preset, self.live_level.get())
+            elif self.live.running and self.live.room is not None:
+                self.live.room.post_gain = 10.0 ** (self.live_level.get() / 20.0)
+
         def toggle_live(self) -> None:
-            if self.live.running:
+            if self.proc_live.running or self.live.running:
+                self.proc_live.stop()
                 self.live.stop()
                 self.live_btn.configure(text="▶ Включить")
                 self.live_status.configure(text="выключено")
                 self.live_hint.configure(text="")
                 return
+
             preset = self.live_preset_var.get().split(" — ")[0]
-            ok = self.live.start(self.src_var.get(), preset, self.live_level.get())
-            if not ok:
-                messagebox.showerror(APP_TITLE, f"Не удалось включить:\n{self.live.error}")
-                return
-            self.live_btn.configure(text="■ Выключить")
-            self.live_status.configure(
-                text=f"играю из «{self.live.source_name}» → «{self.live.output_name}»")
+            if self.live_mode_var.get() == "process":
+                sel = self.src_var.get()
+                idx = list(self.src_box["values"]).index(sel) if sel in self.src_box["values"] else -1
+                if idx < 0 or idx >= len(self._sessions):
+                    messagebox.showinfo(APP_TITLE, "Выбери приложение (если его нет — включи музыку и нажми ↻).")
+                    return
+                sess = self._sessions[idx]
+                ok = self.proc_live.start(sess.pid, sess.name, preset, self.live_level.get())
+                if not ok:
+                    messagebox.showerror(APP_TITLE, f"Не удалось включить:\n{self.proc_live.error}")
+                    return
+                self.live_btn.configure(text="■ Выключить")
+                self.live_status.configure(
+                    text=f"{self.proc_live.process_name} → «{self.proc_live.output_name}» "
+                         f"({self.proc_live.isolation_mode})")
+            else:
+                ok = self.live.start(self.src_var.get(), preset, self.live_level.get())
+                if not ok:
+                    messagebox.showerror(APP_TITLE, f"Не удалось включить:\n{self.live.error}")
+                    return
+                self.live_btn.configure(text="■ Выключить")
+                self.live_status.configure(
+                    text=f"играю из «{self.live.source_name}» → «{self.live.output_name}»")
 
         def _poll_live(self) -> None:
-            if self.live.running:
+            if self.proc_live.running:
+                lufs = self.proc_live.source_lufs
+                self.live_status.configure(
+                    text=f"{self.proc_live.process_name} → «{self.proc_live.output_name}»   "
+                         f"источник {lufs:5.1f} LUFS   [{self.proc_live.isolation_mode}]")
+            elif self.live.running:
                 lufs = self.live.source_lufs
                 self.live_status.configure(
                     text=f"играю из «{self.live.source_name}» → «{self.live.output_name}»   "
@@ -649,6 +733,7 @@ def main() -> int:
                 sd.stop()
             except Exception:  # noqa: BLE001
                 pass
+            self.proc_live.stop()
             self.live.stop()
             self.destroy()
 

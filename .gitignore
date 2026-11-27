@@ -18,6 +18,8 @@ ClosetMusic-win64/
 
 # --- собранные бинарники (собираются из исходников) ---
 native/*.exe
+native/*.dll
+native/hook/*.exe
 *.pdb
 *.ilk
 

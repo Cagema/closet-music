@@ -36,10 +36,22 @@ jobs:
           Write-Host "version.py=$ver tag=$tag"
           if ($ver -ne $tag) { throw "Версия в app/version.py ($ver) не совпадает с тегом ($tag)" }
 
+      - name: Build native audio tools
+        shell: cmd
+        run: |
+          C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:exe /platform:x64 /out:native\capture.exe native\CaptureStream.cs
+          C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:exe /platform:x64 /out:native\route.exe native\RouteAudio.cs
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /std:c++17 /EHsc /O2 /LD native\hook\dsp_c_api.cpp /Fe:native\closet_dsp.dll /Fo:native\hook\dsp_c_api.obj
+
       - name: Build (folder, для установщика)
         run: >
           python -m PyInstaller --noconfirm --windowed --onedir --name ClosetMusic
           --icon assets/icon.ico
+          --add-binary "${{ github.workspace }}\native\capture.exe;native"
+          --add-binary "${{ github.workspace }}\native\route.exe;native"
+          --add-binary "${{ github.workspace }}\native\closet_dsp.dll;native"
           --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch
           app/closet_gui.py
 
@@ -47,6 +59,9 @@ jobs:
         run: >
           python -m PyInstaller --noconfirm --onefile --windowed --name ClosetMusic
           --icon assets/icon.ico --distpath dist_onefile
+          --add-binary "${{ github.workspace }}\native\capture.exe;native"
+          --add-binary "${{ github.workspace }}\native\route.exe;native"
+          --add-binary "${{ github.workspace }}\native\closet_dsp.dll;native"
           --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch
           app/closet_gui.py
 

@@ -20,6 +20,8 @@ if errorlevel 1 goto :fail
 rem --- 1. folder build (used by the installer) ---
 "%PY%" -m PyInstaller --noconfirm --windowed --onedir --name ClosetMusic ^
   --icon "%ICON%" --distpath dist --workpath build --specpath build ^
+  --add-binary "%CD%\native\capture.exe;native" --add-binary "%CD%\native\route.exe;native" ^
+  --add-binary "%CD%\native\closet_dsp.dll;native" ^
   --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch ^
   app\closet_gui.py
 if errorlevel 1 goto :fail
@@ -27,6 +29,8 @@ if errorlevel 1 goto :fail
 rem --- 2. single-file build (downloadable app + self-update) ---
 "%PY%" -m PyInstaller --noconfirm --onefile --windowed --name ClosetMusic ^
   --icon "%ICON%" --distpath dist_onefile --workpath build_onefile --specpath build_onefile ^
+  --add-binary "%CD%\native\capture.exe;native" --add-binary "%CD%\native\route.exe;native" ^
+  --add-binary "%CD%\native\closet_dsp.dll;native" ^
   --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch ^
   app\closet_gui.py
 if errorlevel 1 goto :fail
