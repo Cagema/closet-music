@@ -1,0 +1,56 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy scipy soundfile sounddevice pyaudiowpatch pillow pyinstaller
+
+      - name: Verify version matches tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path app/version.py -Pattern '__version__ = "([^"]+)"').Matches[0].Groups[1].Value
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          Write-Host "version.py=$ver tag=$tag"
+          if ($ver -ne $tag) { throw "Версия в app/version.py ($ver) не совпадает с тегом ($tag)" }
+
+      - name: Build
+        run: |
+          pyinstaller --noconfirm --windowed --onedir --name ClosetMusic `
+            --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch `
+            app\closet_gui.py
+
+      - name: Package
+        shell: pwsh
+        run: |
+          Copy-Item README.md dist\ClosetMusic\README.txt
+          New-Item -ItemType Directory -Force dist\ClosetMusic\sample | Out-Null
+          python app\make_demo.py dist\ClosetMusic\sample\demo_loop.wav
+          Copy-Item demo\src\cole_porter.ogg dist\ClosetMusic\sample\cole_porter.ogg
+          Copy-Item demo\ATTRIBUTION.md dist\ClosetMusic\sample\ATTRIBUTION.md
+          Compress-Archive -Path dist\ClosetMusic -DestinationPath ClosetMusic-win64.zip
+
+      - name: Upload release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ClosetMusic-win64.zip
+          generate_release_notes: true

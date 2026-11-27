@@ -1,0 +1,30 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# --- сборка ---
+build/
+dist/
+*.spec
+ClosetMusic-win64.zip
+ClosetMusic-win64/
+
+# --- собранные бинарники (собираются из исходников) ---
+native/*.exe
+*.pdb
+*.ilk
+
+# --- сгенерированные демо-файлы ---
+demo/*.wav
+demo/*.png
+demo/*.txt
+selftest_*.txt
+!demo/ATTRIBUTION.md
+
+# --- системное ---
+Thumbs.db
+desktop.ini
+.DS_Store
