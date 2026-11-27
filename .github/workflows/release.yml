@@ -11,6 +11,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: "1"
 
     steps:
       - uses: actions/checkout@v4
@@ -42,18 +45,25 @@ jobs:
       - name: Prepare package
         shell: pwsh
         run: |
-          $dst = "dist/ClosetMusic"
-          if (!(Test-Path $dst)) { throw "PyInstaller не создал $dst" }
-          Copy-Item README.md "$dst/README.txt"
-          New-Item -ItemType Directory -Force "$dst/sample" | Out-Null
-          python app/make_demo.py "$dst/sample/demo_loop.wav"
-          if ($LASTEXITCODE -ne 0) { throw "make_demo упал с кодом $LASTEXITCODE" }
-          Copy-Item demo/src/cole_porter.ogg "$dst/sample/cole_porter.ogg"
-          Copy-Item demo/ATTRIBUTION.md "$dst/sample/ATTRIBUTION.md"
-          Get-ChildItem $dst | Select-Object Name | Format-Table | Out-String | Write-Host
-          $count = (Get-ChildItem $dst -Recurse -File).Count
-          Write-Host "файлов в пакете: $count"
-          if ($count -lt 100) { throw "подозрительно мало файлов: $count" }
+          $ErrorActionPreference = "Stop"
+          try {
+            $dst = "dist/ClosetMusic"
+            if (!(Test-Path $dst)) { throw "PyInstaller не создал $dst" }
+            Copy-Item README.md "$dst/README.txt" -Force
+            New-Item -ItemType Directory -Force "$dst/sample" | Out-Null
+            Write-Host "генерация примера трека"
+            python app/make_demo.py "$dst/sample/demo_loop.wav"
+            if ($LASTEXITCODE -ne 0) { throw "make_demo вернул $LASTEXITCODE" }
+            Copy-Item demo/src/cole_porter.ogg "$dst/sample/cole_porter.ogg" -Force
+            Copy-Item demo/ATTRIBUTION.md "$dst/sample/ATTRIBUTION.md" -Force
+            $count = (Get-ChildItem $dst -Recurse -File).Count
+            Write-Host "файлов в пакете: $count"
+            if ($count -lt 100) { throw "подозрительно мало файлов: $count" }
+          } catch {
+            Write-Host "::error::Упаковка не удалась: $($_.Exception.Message)"
+            Write-Host $_.ScriptStackTrace
+            throw
+          }
 
       - name: Zip
         shell: pwsh

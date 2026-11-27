@@ -16,6 +16,10 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 SR = 48000
 BPM = 124.0
 BARS = 8
