@@ -332,7 +332,10 @@ def main() -> int:
 
             foot = ttk.Frame(self)
             foot.pack(fill="x", padx=16, pady=(0, 10))
-            ttk.Label(foot, text=f"v{__version__}", style="Hint.TLabel").pack(side="left")
+            self.ver_lbl = ttk.Label(foot, text=f"v{__version__}", style="Hint.TLabel",
+                                     cursor="hand2")
+            self.ver_lbl.pack(side="left")
+            self.ver_lbl.bind("<Button-1>", self._recheck_updates)
             self._rel: dict | None = None
             self._upd_mode = ""
             self._upd_progress = 0.0
@@ -350,6 +353,11 @@ def main() -> int:
             rel = latest_release()
             if rel and rel.get("newer"):
                 self.after(0, lambda: self._show_update(rel))
+
+        def _recheck_updates(self, _evt=None) -> None:
+            self.ver_lbl.configure(text=f"v{__version__} · проверяю…")
+            self.after(1500, lambda: self.ver_lbl.configure(text=f"v{__version__}"))
+            threading.Thread(target=self._check_updates, daemon=True).start()
 
         def _show_update(self, rel: dict) -> None:
             self._rel = rel

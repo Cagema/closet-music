@@ -58,8 +58,10 @@ jobs:
           $size = (Get-Item $exe).Length / 1MB
           Write-Host ("одним файлом: {0:N1} МБ" -f $size)
           if ($size -lt 20) { throw "подозрительно маленький exe: $size МБ" }
-          & $exe --version
-          if ($LASTEXITCODE -ne 0) { throw "собранный exe не запускается (--version)" }
+          # GUI-приложение: только Start-Process -Wait, иначе PowerShell не дождётся
+          $proc = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru
+          Write-Host "exit=$($proc.ExitCode)"
+          if ($proc.ExitCode -ne 0) { throw "собранный exe не запускается (--version)" }
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
           "$hash  ClosetMusic.exe" | Out-File -Encoding ascii "dist_onefile/ClosetMusic.exe.sha256"
           Write-Host "sha256: $hash"
