@@ -7,4 +7,4 @@ REPO нужно заменить на свой после создания ре�
 __version__ = "0.1.0"
 
 # Например: "cagema/closet-music"
-REPO = "USERNAME/closet-music"
+REPO = "Cagema/closet-music"

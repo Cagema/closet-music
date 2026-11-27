@@ -1,4 +1,4 @@
-# Публикация на GitHub
+﻿# Публикация на GitHub
 
 Пошагово: как выложить проект, как выпускать обновления и как их получают пользователи.
 
@@ -7,13 +7,13 @@
 1. Зайди на [github.com/new](https://github.com/new).
 2. Имя: `closet-music` (или любое).
 3. **Public**, без README и без .gitignore — они уже есть в проекте.
-4. Создай репозиторий, скопируй адрес вида `https://github.com/ТВОЙ_НИК/closet-music.git`.
+4. Создай репозиторий, скопируй адрес вида `https://github.com/Cagema/closet-music.git`.
 
 ## 2. Подставить свой ник
 
 В двух местах заменить `USERNAME`:
 
-- `app/version.py` → `REPO = "ТВОЙ_НИК/closet-music"` (от этого работает проверка обновлений);
+- `app/version.py` → `REPO = "Cagema/closet-music"` (от этого работает проверка обновлений);
 - `README.md` → ссылки в разделе «Скачать».
 
 ## 3. Запушить проект
@@ -25,7 +25,7 @@ git init
 git add .
 git commit -m "Closet Music 0.1.0"
 git branch -M main
-git remote add origin https://github.com/ТВОЙ_НИК/closet-music.git
+git remote add origin https://github.com/Cagema/closet-music.git
 git push -u origin main
 ```
 
@@ -66,7 +66,7 @@ Workflow permissions → **Read and write permissions**.
 ## 5. Как пользователи получают обновления
 
 - Скачивают свежий `ClosetMusic-win64.zip` со страницы
-  `https://github.com/ТВОЙ_НИК/closet-music/releases/latest`.
+  `https://github.com/Cagema/closet-music/releases/latest`.
 - Приложение само проверяет последний релиз при запуске и показывает внизу окна
   ссылку «Доступна версия X — скачать».
 

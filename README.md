@@ -1,5 +1,8 @@
 # Closet Music — музыка из соседней комнаты
 
+[![Release](https://img.shields.io/github/v/release/Cagema/closet-music)](https://github.com/Cagema/closet-music/releases/latest)
+[![CI](https://github.com/Cagema/closet-music/actions/workflows/ci.yml/badge.svg)](https://github.com/Cagema/closet-music/actions/workflows/ci.yml)
+
 Приложение для Windows, которое делает звук приглушённым — как будто вечеринка
 происходит в соседнем зале, а ты сидишь в туалете, на кухне или за стеной.
 
@@ -13,7 +16,7 @@
 
 ## Скачать
 
-Готовые сборки — в разделе [Releases](../../releases):
+Готовые сборки — в разделе [Releases](https://github.com/Cagema/closet-music/releases/latest):
 
 1. Скачай `ClosetMusic-win64.zip` из последнего релиза.
 2. Распакуй в любую папку (не запускай прямо из архива).
@@ -55,6 +58,9 @@
 Нужны Python 3.10+ и Windows 10/11 x64.
 
 ```powershell
+git clone https://github.com/Cagema/closet-music.git
+cd closet-music
+
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install numpy scipy soundfile sounddevice pyaudiowpatch pyinstaller
 
