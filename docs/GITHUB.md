@@ -45,14 +45,25 @@ git config --local user.email "твой@email"
 
 ## 4. Выпустить релиз (сборка происходит сама)
 
-Сборка описана в `.github/workflows/release.yml`: пуш тега `v*` запускает
-GitHub Actions, он собирает `ClosetMusic-win64.zip` и создаёт релиз.
+Одна команда:
 
 ```powershell
-# поднять версию в app/version.py (например 0.1.1)
-git commit -am "release: 0.1.1"
-git tag v0.1.1
-git push origin main --tags
+.\release.cmd 0.1.3
+```
+
+Скрипт поднимет версию в `app/version.py`, добавит заголовок в `CHANGELOG.md`,
+закоммитит, поставит тег `v0.1.3` и запушит. Проверить без изменений:
+`.\release.cmd 0.1.3 -DryRun`.
+
+Вручную то же самое. Важно: **Windows PowerShell 5.1 не понимает `&&`** — пиши
+каждую команду с новой строки (в PowerShell 7 `&&` работает).
+
+```powershell
+# 1. отредактируй app/version.py (например на 0.1.3) и CHANGELOG.md
+git commit -am "release: 0.1.3"
+git tag v0.1.3
+git push origin main
+git push origin v0.1.3
 ```
 
 Через несколько минут в разделе **Releases** появится архив. Проверить ход сборки —
