@@ -285,8 +285,8 @@ def main() -> int:
         def __init__(self) -> None:
             super().__init__()
             self.title(APP_TITLE)
-            self.geometry("680x400")
-            self.minsize(600, 370)
+            self.geometry("760x500")
+            self.minsize(680, 450)
             self.configure(bg="#1e1e24")
 
             self.live = LiveEngine()
@@ -420,7 +420,7 @@ def main() -> int:
                             command=self._on_live_mode).pack(side="left")
 
             self.live_desc = ttk.Label(root, text="", style="Hint.TLabel", justify="left",
-                                       wraplength=630)
+                                       wraplength=700)
             self.live_desc.grid(row=2, column=0, columnspan=4, sticky="w", padx=16, pady=(2, 8))
 
             self.src_lbl = ttk.Label(root, text="Приложение:")
@@ -460,7 +460,7 @@ def main() -> int:
             self.live_status.grid(row=7, column=0, columnspan=4, sticky="w", padx=16)
 
             self.live_hint = ttk.Label(root, text="", style="Hint.TLabel", justify="left",
-                                       wraplength=620)
+                                       wraplength=700)
             self.live_hint.grid(row=8, column=0, columnspan=4, sticky="w", padx=16, pady=(8, 0))
 
             self._on_live_mode()
@@ -483,6 +483,8 @@ def main() -> int:
 
         def _refresh_live_sources(self) -> None:
             self.live_hint.configure(text="")
+            self.src_box["values"] = []
+            self.src_var.set("")
             if self.live_mode_var.get() == "process":
                 try:
                     self._sessions = list_audio_sessions()

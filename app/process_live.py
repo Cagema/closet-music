@@ -20,8 +20,11 @@ import threading
 import time
 from dataclasses import dataclass
 
+import comtypes
 import numpy as np
 import sounddevice as sd
+from pycaw.constants import EDataFlow, ERole
+from pycaw.pycaw import AudioUtilities
 
 from native_dsp import NativeRoomDsp, find_native_path
 

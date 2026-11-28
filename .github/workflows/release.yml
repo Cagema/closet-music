@@ -25,7 +25,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install numpy scipy soundfile sounddevice pyaudiowpatch pillow pyinstaller
+          python -m pip install numpy scipy soundfile sounddevice pyaudiowpatch pycaw comtypes psutil pillow pyinstaller
 
       - name: Verify version matches tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -53,6 +53,7 @@ jobs:
           --add-binary "${{ github.workspace }}\native\route.exe;native"
           --add-binary "${{ github.workspace }}\native\closet_dsp.dll;native"
           --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch
+          --collect-all comtypes --collect-all pycaw --collect-all psutil
           app/closet_gui.py
 
       - name: Build (один файл, для скачивания и автообновления)
@@ -63,6 +64,7 @@ jobs:
           --add-binary "${{ github.workspace }}\native\route.exe;native"
           --add-binary "${{ github.workspace }}\native\closet_dsp.dll;native"
           --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch
+          --collect-all comtypes --collect-all pycaw --collect-all psutil
           app/closet_gui.py
 
       - name: Check single-file build

@@ -23,6 +23,7 @@ rem --- 1. folder build (used by the installer) ---
   --add-binary "%CD%\native\capture.exe;native" --add-binary "%CD%\native\route.exe;native" ^
   --add-binary "%CD%\native\closet_dsp.dll;native" ^
   --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch ^
+  --collect-all comtypes --collect-all pycaw --collect-all psutil ^
   app\closet_gui.py
 if errorlevel 1 goto :fail
 
@@ -32,6 +33,7 @@ rem --- 2. single-file build (downloadable app + self-update) ---
   --add-binary "%CD%\native\capture.exe;native" --add-binary "%CD%\native\route.exe;native" ^
   --add-binary "%CD%\native\closet_dsp.dll;native" ^
   --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch ^
+  --collect-all comtypes --collect-all pycaw --collect-all psutil ^
   app\closet_gui.py
 if errorlevel 1 goto :fail
 
