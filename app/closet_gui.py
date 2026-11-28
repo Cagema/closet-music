@@ -473,6 +473,11 @@ def main() -> int:
             self.after(500, self._poll_live)
 
         def _on_live_mode(self) -> None:
+            if self.proc_live.running or self.live.running:
+                self.proc_live.stop()
+                self.live.stop()
+                self.live_btn.configure(text="▶ Включить")
+                self.live_status.configure(text="выключено")
             if self.live_mode_var.get() == "process":
                 self.src_lbl.configure(text="Приложение:")
                 self.live_desc.configure(
@@ -567,6 +572,12 @@ def main() -> int:
                 self.live_status.configure(
                     text=f"{self.proc_live.process_name} → «{self.proc_live.output_name}»   "
                          f"источник {lufs:5.1f} LUFS   [{self.proc_live.isolation_mode}]")
+            elif self.proc_live.error and self.live_btn.cget("text") != "▶ Включить":
+                err = self.proc_live.error
+                self.proc_live.stop()
+                self.live_btn.configure(text="▶ Включить")
+                self.live_status.configure(text="остановлено (ошибка перехвата)")
+                self.live_hint.configure(text=err)
             elif self.live.running:
                 lufs = self.live.source_lufs
                 self.live_status.configure(

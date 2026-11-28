@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -148,11 +149,14 @@ def old_exe_path() -> Path:
 def cleanup_old() -> None:
     """Удалить прошлую версию, которая осталась после обновления."""
     old = old_exe_path()
-    try:
-        if old.exists():
+    for _ in range(10):
+        try:
+            if not old.exists():
+                return
             old.unlink()
-    except OSError:
-        pass
+            return
+        except OSError:
+            time.sleep(0.2)
 
 
 def apply_update(new_exe: Path) -> None:

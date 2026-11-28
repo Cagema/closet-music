@@ -151,13 +151,19 @@ def _pick_speakers_output() -> int | None:
     devs = sd.query_devices()
     cands = [
         i for i, d in enumerate(devs)
-        if d["max_output_channels"] > 0 and "cable" not in d["name"].lower()
+        if d["max_output_channels"] > 0
+        and "cable" not in d["name"].lower()
+        and "voicemeeter" not in d["name"].lower()
     ]
     if not cands:
         return None
     default_out = sd.default.device[1]
     if default_out in cands:
         return default_out
+    for i in cands:
+        n = devs[i]["name"].lower()
+        if any(k in n for k in ("realtek", "динамики", "speakers", "наушники", "headphones")):
+            return i
     return cands[0]
 
 
@@ -270,8 +276,20 @@ class ProcessLiveEngine:
                             except queue.Empty:
                                 pass
                         self._q.put(raw)
-            except Exception:  # noqa: BLE001
-                pass
+                if not self._stop.is_set() and self._proc is not None:
+                    rc = self._proc.poll()
+                    err_txt = ""
+                    try:
+                        if self._proc.stderr is not None:
+                            err_txt = self._proc.stderr.read().decode("utf-8", "replace").strip()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self.error = err_txt or f"capture.exe завершился (код {rc})"
+                    self.running = False
+            except Exception as exc:  # noqa: BLE001
+                if not self._stop.is_set():
+                    self.error = str(exc)
+                    self.running = False
 
         threading.Thread(target=reader, daemon=True).start()
 
