@@ -219,9 +219,17 @@ class LiveEngine:
 
 
 # ----------------------------------------------------------------------
-def _clean_pyi_env() -> dict[str, str]:
-    """Убирает переменные окружения PyInstaller, чтобы перезапуск не падал с _PYI_APPLICATION_HOME_DIR."""
-    return {k: v for k, v in os.environ.items() if not k.startswith(("_PYI_", "_MEIPASS"))}
+def _spawn_updated() -> None:
+    """Запускает обновлённый exe полностью независимо от текущего процесса PyInstaller."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI_", "_MEIPASS"))}
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen(
+        [sys.executable, "--updated"],
+        env=env,
+        cwd=str(Path(sys.executable).parent),
+        close_fds=True,
+        creationflags=flags,
+    )
 
 
 def self_update(no_restart: bool = False) -> int:
@@ -252,7 +260,7 @@ def self_update(no_restart: bool = False) -> int:
 
     print("\nготово")
     if not no_restart:
-        subprocess.Popen([sys.executable, "--updated"], env=_clean_pyi_env())
+        _spawn_updated()
     return 0
 
 
@@ -395,7 +403,7 @@ def main() -> int:
             threading.Thread(target=work, daemon=True).start()
 
         def _restart_after_update(self) -> None:
-            subprocess.Popen([sys.executable, "--updated"], env=_clean_pyi_env())
+            _spawn_updated()
             self.upd_lbl.configure(text="Обновлено, перезапуск…")
             self._on_close()
 
