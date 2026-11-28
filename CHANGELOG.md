@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.6] — 2026-11-28
+
+### Исправлено
+- В сборку PyInstaller (локальную и GitHub Actions) добавлен `--collect-submodules scipy.sparse` и `scipy.sparse._sparsetools`, чтобы `ClosetMusic.exe` не падал на старте с `No module named 'scipy.sparse._sparsetools'`.
+
 ## [0.3.5] — 2026-11-28
 
 ### Исправлено

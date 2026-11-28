@@ -54,6 +54,7 @@ jobs:
           --add-binary "${{ github.workspace }}\native\closet_dsp.dll;native"
           --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch
           --collect-all comtypes --collect-all pycaw --collect-all psutil
+          --collect-submodules scipy.sparse --hidden-import scipy.sparse._sparsetools
           app/closet_gui.py
 
       - name: Build (один файл, для скачивания и автообновления)
@@ -65,6 +66,7 @@ jobs:
           --add-binary "${{ github.workspace }}\native\closet_dsp.dll;native"
           --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch
           --collect-all comtypes --collect-all pycaw --collect-all psutil
+          --collect-submodules scipy.sparse --hidden-import scipy.sparse._sparsetools
           app/closet_gui.py
 
       - name: Check single-file build
