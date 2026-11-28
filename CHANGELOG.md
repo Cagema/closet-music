@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.3] — 2026-11-28
+
+### Исправлено
+- Исправлен перезапуск после автообновления в `--onefile` сборке PyInstaller 6 (`_PYI_APPLICATION_HOME_DIR environment variable is not defined`): при запуске новой версии очищаются служебные переменные `_PYI_*` и `_MEIPASS*`.
+
 ## [0.3.2] — 2026-11-28
 
 ### Исправлено

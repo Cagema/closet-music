@@ -7,6 +7,7 @@ closet_gui.py — окно «музыка из соседней комнаты»
 """
 from __future__ import annotations
 
+import os
 import queue
 import subprocess
 import sys
@@ -218,6 +219,11 @@ class LiveEngine:
 
 
 # ----------------------------------------------------------------------
+def _clean_pyi_env() -> dict[str, str]:
+    """Убирает переменные окружения PyInstaller, чтобы перезапуск не падал с _PYI_APPLICATION_HOME_DIR."""
+    return {k: v for k, v in os.environ.items() if not k.startswith(("_PYI_", "_MEIPASS"))}
+
+
 def self_update(no_restart: bool = False) -> int:
     """Обновить приложение из последнего релиза (для запуска из консоли)."""
     rel = latest_release()
@@ -246,7 +252,7 @@ def self_update(no_restart: bool = False) -> int:
 
     print("\nготово")
     if not no_restart:
-        subprocess.Popen([sys.executable, "--updated"])
+        subprocess.Popen([sys.executable, "--updated"], env=_clean_pyi_env())
     return 0
 
 
@@ -389,7 +395,7 @@ def main() -> int:
             threading.Thread(target=work, daemon=True).start()
 
         def _restart_after_update(self) -> None:
-            subprocess.Popen([sys.executable, "--updated"])
+            subprocess.Popen([sys.executable, "--updated"], env=_clean_pyi_env())
             self.upd_lbl.configure(text="Обновлено, перезапуск…")
             self._on_close()
 
