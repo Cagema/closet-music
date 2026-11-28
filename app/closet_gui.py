@@ -498,12 +498,23 @@ def main() -> int:
             self.src_var.set("")
             if self.live_mode_var.get() == "process":
                 try:
-                    self._sessions = list_audio_sessions()
-                    vals = [f"{s.name} (pid {s.pid})" for s in self._sessions]
+                    sessions = list_audio_sessions()
+                    self._sessions = sessions
+                    vals = [
+                        f"{'▶ ' if s.peak > 0.001 else ''}{s.name} (pid {s.pid})"
+                        for s in sessions
+                    ]
+                    cur_pid = None
+                    cur = self.src_var.get()
+                    if "(pid " in cur:
+                        try:
+                            cur_pid = int(cur.rsplit("(pid ", 1)[1].rstrip(")"))
+                        except ValueError:
+                            cur_pid = None
                     self.src_box["values"] = vals
                     if vals:
-                        if self.src_var.get() not in vals:
-                            self.src_var.set(vals[0])
+                        matched = next((v for s, v in zip(sessions, vals) if s.pid == cur_pid), None)
+                        self.src_var.set(matched or vals[0])
                     else:
                         self.src_var.set("")
                         self.live_hint.configure(
@@ -589,6 +600,10 @@ def main() -> int:
                              "переключён на «CABLE Input» (Микшер громкости Windows).")
                 else:
                     self.live_hint.configure(text="")
+            elif self.live_mode_var.get() == "process":
+                self._tick = getattr(self, "_tick", 0) + 1
+                if self._tick % 4 == 0:
+                    self._refresh_live_sources()
             self.after(500, self._poll_live)
 
         def _on_close(self) -> None:

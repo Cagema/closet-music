@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import atexit
+import os
 import queue
 import subprocess
 import sys
@@ -24,7 +25,7 @@ import comtypes
 import numpy as np
 import sounddevice as sd
 from pycaw.constants import EDataFlow, ERole
-from pycaw.pycaw import AudioUtilities
+from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
 
 from native_dsp import NativeRoomDsp, find_native_path
 
@@ -34,6 +35,7 @@ BLOCK = 1024  # ~23 мс
 DUCK_VOL = 0.01
 
 _SILENT_HINTS = ("hdmi", "displayport", "nvidia", "amd high definition", "spdif", "digital", "s/pdif")
+_PLAYER_HINTS = ("yandex", "яндекс", "spotify", "vk", "music", "chrome", "msedge", "firefox", "opera", "brave", "foobar", "aimp", "vlc")
 _ACTIVE_ENGINE: ProcessLiveEngine | None = None
 
 
@@ -43,6 +45,7 @@ class AudioSessionInfo:
     name: str
     volume: float
     muted: bool
+    peak: float = 0.0
 
 
 @dataclass
@@ -53,27 +56,39 @@ class RenderEndpoint:
 
 
 def list_audio_sessions() -> list[AudioSessionInfo]:
-    """Возвращает список активных аудиосессий Windows."""
-    import comtypes
-    from pycaw.pycaw import AudioUtilities
-
+    """Возвращает список активных аудиосессий Windows (без самого ClosetMusic)."""
     comtypes.CoInitialize()
+    self_pid = os.getpid()
     out: list[AudioSessionInfo] = []
     seen: set[int] = set()
     for s in AudioUtilities.GetAllSessions():
         if s.Process is None:
             continue
         pid = int(s.ProcessId)
-        if pid in seen:
+        if pid == self_pid or pid in seen:
+            continue
+        name = s.Process.name()
+        if "closetmusic" in name.lower():
             continue
         seen.add(pid)
+        peak = 0.0
+        try:
+            meter = s._ctl.QueryInterface(IAudioMeterInformation)  # noqa: SLF001
+            peak = float(meter.GetPeakValue())
+        except Exception:  # noqa: BLE001
+            pass
         out.append(AudioSessionInfo(
             pid=pid,
-            name=s.Process.name(),
+            name=name,
             volume=float(s.SimpleAudioVolume.GetMasterVolume()),
             muted=bool(s.SimpleAudioVolume.GetMute()),
+            peak=peak,
         ))
-    out.sort(key=lambda item: item.name.lower())
+    out.sort(key=lambda item: (
+        item.peak <= 0.001,
+        not any(h in item.name.lower() for h in _PLAYER_HINTS),
+        item.name.lower(),
+    ))
     return out
 
 
