@@ -32,7 +32,7 @@ from native_dsp import NativeRoomDsp, find_native_path
 FS = 44100
 CHANNELS = 2
 BLOCK = 1024  # ~23 мс
-DUCK_VOL = 0.01
+DUCK_VOL = 0.005  # -46 дБ: оригинал полностью неслышим, 32-bit float в capture.exe сохраняет разрядность
 
 _SILENT_HINTS = ("hdmi", "displayport", "nvidia", "amd high definition", "spdif", "digital", "s/pdif")
 _PLAYER_HINTS = ("yandex", "яндекс", "spotify", "vk", "music", "chrome", "msedge", "firefox", "opera", "brave", "foobar", "aimp", "vlc")
@@ -146,15 +146,17 @@ def pick_silent_endpoint(exclude_default: bool = True) -> RenderEndpoint | None:
     return None
 
 
-def _find_session_obj(pid: int):
-    import comtypes
-    from pycaw.pycaw import AudioUtilities
-
+def _find_matching_sessions(pid: int, process_name: str = "") -> list:
+    """Возвращает все аудиосессии процесса (по PID или имени процесса)."""
     comtypes.CoInitialize()
+    norm_target = process_name.lower().strip()
+    out = []
     for s in AudioUtilities.GetAllSessions():
-        if s.Process is not None and int(s.ProcessId) == pid:
-            return s
-    return None
+        if s.Process is None:
+            continue
+        if int(s.ProcessId) == pid or (norm_target and s.Process.name().lower() == norm_target):
+            out.append(s)
+    return out
 
 
 def _set_session_volume(session, vol: float) -> None:
@@ -231,34 +233,24 @@ class ProcessLiveEngine:
         self.process_name = process_name
         self.output_name = sd.query_devices(out_dev)["name"]
 
-        # 1. Пробуем изолировать оригинал через неиспользуемый штатный выход (HDMI/S/PDIF)
-        route_exe = find_native_path("route.exe")
-        silent_ep = pick_silent_endpoint()
+        # 1. Изолируем оригинал: приглушаем все аудиосессии выбранного приложения до 0.5% (-46 дБ)
+        #    и компенсируем +46 дБ перед DSP. Это надёжно убирает двойной звук у уже играющих потоков.
         self._routed = False
         self._restore_volume = None
         self._comp_db = 0.0
 
-        if silent_ep is not None and route_exe.exists():
-            res = subprocess.run(
-                [str(route_exe), "set", str(pid), silent_ep.device_id],
-                capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-            if res.returncode == 0:
-                self._routed = True
-                self.isolation_mode = f"маршрут → {silent_ep.name}"
+        sessions = _find_matching_sessions(pid, process_name)
+        if not sessions:
+            self.error = f"Аудиосессия процесса {process_name} (pid {pid}) не найдена."
+            return False
 
-        # 2. Fallback: приглушение сессии до 1% + компенсация +40 дБ
-        session = None
-        if not self._routed:
-            session = _find_session_obj(pid)
-            if session is None:
-                self.error = f"Аудиосессия процесса {process_name} (pid {pid}) не найдена."
-                return False
-            old_vol = float(session.SimpleAudioVolume.GetMasterVolume())
-            self._restore_volume = old_vol if old_vol > 0.02 else 1.0
-            self._comp_db = -20.0 * float(np.log10(DUCK_VOL))
-            _set_session_volume(session, DUCK_VOL)
-            self.isolation_mode = "приглушение сессии (1% + компенсация)"
+        vols = [float(s.SimpleAudioVolume.GetMasterVolume()) for s in sessions]
+        max_vol = max(vols) if vols else 1.0
+        self._restore_volume = max_vol if max_vol > 0.02 else 1.0
+        self._comp_db = -20.0 * float(np.log10(DUCK_VOL))
+        for s in sessions:
+            _set_session_volume(s, DUCK_VOL)
+        self.isolation_mode = "оригинал приглушён (−46 дБ)"
 
         # 3. Запускаем capture.exe (WASAPI Process Loopback)
         self._stop.clear()
@@ -308,18 +300,17 @@ class ProcessLiveEngine:
 
         threading.Thread(target=reader, daemon=True).start()
 
-        if not self._routed and session is not None:
-            def watchdog() -> None:
-                while not self._stop.is_set():
-                    try:
-                        s = _find_session_obj(pid)
-                        if s is not None and abs(float(s.SimpleAudioVolume.GetMasterVolume()) - DUCK_VOL) > 0.002:
+        def watchdog() -> None:
+            while not self._stop.is_set():
+                try:
+                    for s in _find_matching_sessions(pid, process_name):
+                        if abs(float(s.SimpleAudioVolume.GetMasterVolume()) - DUCK_VOL) > 0.001:
                             _set_session_volume(s, DUCK_VOL)
-                    except Exception:  # noqa: BLE001
-                        pass
-                    time.sleep(0.5)
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(0.3)
 
-            threading.Thread(target=watchdog, daemon=True).start()
+        threading.Thread(target=watchdog, daemon=True).start()
 
         def out_cb(outdata, frames, time_info, status) -> None:  # noqa: ANN001
             try:
@@ -405,8 +396,7 @@ class ProcessLiveEngine:
 
         if self._restore_volume is not None and self.pid:
             try:
-                s = _find_session_obj(self.pid)
-                if s is not None:
+                for s in _find_matching_sessions(self.pid, self.process_name):
                     _set_session_volume(s, self._restore_volume)
             except Exception:  # noqa: BLE001
                 pass
