@@ -4,9 +4,6 @@
 
 #include <windows.h>
 #include <windowsx.h>
-#include <d2d1.h>
-#include <d2d1helper.h>
-#include <dwrite.h>
 #include <dwmapi.h>
 #include <shellapi.h>
 
@@ -19,8 +16,6 @@
 #include <thread>
 #include <vector>
 
-#pragma comment(lib, "d2d1.lib")
-#pragma comment(lib, "dwrite.lib")
 #pragma comment(lib, "dwmapi.lib")
 
 int RunCliPublic(int argc, wchar_t** argv);
@@ -33,49 +28,153 @@ constexpr UINT WM_APP_UPDATE_ERROR = WM_APP + 3;
 constexpr UINT WM_APP_UPDATE_DONE = WM_APP + 4;
 constexpr UINT_PTR TIMER_UI = 1;
 
-constexpr float kWindowW = 1040.0f;
-constexpr float kWindowH = 680.0f;
-constexpr float kPad = 24.0f;
-constexpr float kSideW = 240.0f;
-constexpr float kGap = 20.0f;
-constexpr float kRightX = kPad + kSideW + kGap;
+constexpr int kWindowW = 1040;
+constexpr int kWindowH = 680;
+constexpr int kPad = 24;
+constexpr int kSideW = 240;
+constexpr int kGap = 20;
+constexpr int kRightX = kPad + kSideW + kGap;
 
-D2D1_COLOR_F C(UINT32 rgb, float alpha = 1.0f) {
-    return D2D1::ColorF(rgb, alpha);
+COLORREF C(UINT32 rgb) {
+    return RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
 }
 
-const D2D1_COLOR_F kBg = C(0x0E1013);
-const D2D1_COLOR_F kInk = C(0xF2EADF);
-const D2D1_COLOR_F kMuted = C(0xA79F93);
-const D2D1_COLOR_F kDim = C(0x6F6A62);
-const D2D1_COLOR_F kPanel = C(0x15181C);
-const D2D1_COLOR_F kPanel2 = C(0x1B1F24);
-const D2D1_COLOR_F kLine = C(0xF2EADF, 0.10f);
-const D2D1_COLOR_F kAmber = C(0xD9A066);
-const D2D1_COLOR_F kSage = C(0x7F9B92);
-const D2D1_COLOR_F kRose = C(0xB97872);
-
-struct AppState;
+const COLORREF kBg = C(0x0E1013);
+const COLORREF kInk = C(0xF2EADF);
+const COLORREF kMuted = C(0xA79F93);
+const COLORREF kDim = C(0x6F6A62);
+const COLORREF kPanel = C(0x15181C);
+const COLORREF kPanel2 = C(0x1B1F24);
+const COLORREF kLine = C(0x282C30);
+const COLORREF kAmber = C(0xD9A066);
+const COLORREF kSage = C(0x7F9B92);
+const COLORREF kRose = C(0xB97872);
+const COLORREF kAmberSoft = C(0x25211A);
+const COLORREF kHover = C(0x1C2024);
+const COLORREF kWall = C(0x171A1F);
+const COLORREF kWallGlow = C(0x1E1C18);
 
 struct Gfx {
-    Microsoft::WRL::ComPtr<ID2D1Factory> factory;
-    Microsoft::WRL::ComPtr<IDWriteFactory> dwrite;
-    Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> rt;
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+    HDC dc = nullptr;
+    HBITMAP bitmap = nullptr;
+    HGDIOBJ old_bitmap = nullptr;
+    int width = 0;
+    int height = 0;
 
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> brand;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> display;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> body;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> bodyBold;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> smallText;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> smallRight;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> tiny;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> label;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> button;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> chip;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> iconText;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> mono;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> monoSmall;
+    HFONT brand = nullptr;
+    HFONT display = nullptr;
+    HFONT body = nullptr;
+    HFONT body_bold = nullptr;
+    HFONT small_text = nullptr;
+    HFONT tiny = nullptr;
+    HFONT label = nullptr;
+    HFONT button = nullptr;
+    HFONT chip = nullptr;
+    HFONT mono = nullptr;
+    HFONT mono_small = nullptr;
+    HFONT icon = nullptr;
+
+    HBRUSH bg = nullptr;
+    HBRUSH panel = nullptr;
+    HBRUSH panel2 = nullptr;
+    HBRUSH ink = nullptr;
+    HBRUSH muted = nullptr;
+    HBRUSH dim = nullptr;
+    HBRUSH amber = nullptr;
+    HBRUSH sage = nullptr;
+    HBRUSH rose = nullptr;
+    HBRUSH line = nullptr;
+    HBRUSH amber_soft = nullptr;
+    HBRUSH hover = nullptr;
+    HBRUSH wall = nullptr;
+    HBRUSH wall_glow = nullptr;
+    HBRUSH white = nullptr;
+
+    HPEN line_pen = nullptr;
+    HPEN amber_pen = nullptr;
+    HPEN muted_pen = nullptr;
+    HPEN close_pen = nullptr;
+
+    ~Gfx() { Destroy(); }
+
+    void Destroy() {
+        if (dc && old_bitmap) SelectObject(dc, old_bitmap);
+        if (bitmap) DeleteObject(bitmap);
+        if (dc) DeleteDC(dc);
+        bitmap = nullptr;
+        dc = nullptr;
+        old_bitmap = nullptr;
+
+        for (HFONT* font : {&brand, &display, &body, &body_bold, &small_text, &tiny, &label,
+                            &button, &chip, &mono, &mono_small, &icon}) {
+            if (*font) DeleteObject(*font);
+            *font = nullptr;
+        }
+        for (HBRUSH* brush : {&bg, &panel, &panel2, &ink, &muted, &dim, &amber, &sage,
+                              &rose, &line, &amber_soft, &hover, &wall, &wall_glow, &white}) {
+            if (*brush) DeleteObject(*brush);
+            *brush = nullptr;
+        }
+        for (HPEN* pen : {&line_pen, &amber_pen, &muted_pen, &close_pen}) {
+            if (*pen) DeleteObject(*pen);
+            *pen = nullptr;
+        }
+    }
+
+    bool Create(HWND hwnd) {
+        if (dc) return true;
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        width = rc.right;
+        height = rc.bottom;
+        HDC screen = GetDC(hwnd);
+        dc = CreateCompatibleDC(screen);
+        bitmap = CreateCompatibleBitmap(screen, width, height);
+        old_bitmap = SelectObject(dc, bitmap);
+        ReleaseDC(hwnd, screen);
+        SetBkMode(dc, TRANSPARENT);
+
+        auto font = [](int height, int weight, const wchar_t* family) {
+            return CreateFontW(-height, 0, 0, 0, weight, FALSE, FALSE, FALSE,
+                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, family);
+        };
+        brand = font(13, FW_SEMIBOLD, L"Segoe UI");
+        display = font(31, FW_SEMIBOLD, L"Segoe UI");
+        body = font(14, FW_NORMAL, L"Segoe UI");
+        body_bold = font(14, FW_SEMIBOLD, L"Segoe UI");
+        small_text = font(11, FW_NORMAL, L"Segoe UI");
+        tiny = font(10, FW_NORMAL, L"Segoe UI");
+        label = font(10, FW_SEMIBOLD, L"Segoe UI");
+        button = font(14, FW_SEMIBOLD, L"Segoe UI");
+        chip = font(11, FW_NORMAL, L"Segoe UI");
+        mono = font(16, FW_NORMAL, L"Consolas");
+        mono_small = font(10, FW_NORMAL, L"Consolas");
+        icon = font(18, FW_SEMIBOLD, L"Segoe UI");
+
+        auto brush = [](COLORREF color) { return CreateSolidBrush(color); };
+        bg = brush(kBg);
+        panel = brush(kPanel);
+        panel2 = brush(kPanel2);
+        ink = brush(kInk);
+        muted = brush(kMuted);
+        dim = brush(kDim);
+        amber = brush(kAmber);
+        sage = brush(kSage);
+        rose = brush(kRose);
+        line = brush(kLine);
+        amber_soft = brush(kAmberSoft);
+        hover = brush(kHover);
+        wall = brush(kWall);
+        wall_glow = brush(kWallGlow);
+        white = brush(RGB(255, 255, 255));
+
+        line_pen = CreatePen(PS_SOLID, 1, kLine);
+        amber_pen = CreatePen(PS_SOLID, 1, kAmber);
+        muted_pen = CreatePen(PS_SOLID, 1, kMuted);
+        close_pen = CreatePen(PS_SOLID, 1, C(0x9A958C));
+        return true;
+    }
 };
 
 struct AppState {
@@ -92,137 +191,70 @@ struct AppState {
     bool update_ready = false;
     UpdateInfo update_info;
     int hover = 0;
-    float phase = 0.0f;
     std::wstring output_name;
-    int frame = 0;
 };
 
 struct Layout {
-    D2D1_RECT_F source;
-    D2D1_RECT_F refresh;
-    D2D1_RECT_F presets[5];
-    D2D1_RECT_F slider;
-    D2D1_RECT_F play;
-    D2D1_RECT_F update;
-    D2D1_RECT_F wall;
+    RECT source;
+    RECT refresh;
+    RECT presets[5];
+    RECT slider;
+    RECT play;
+    RECT update;
+    RECT wall;
 };
 
-Layout MakeLayout(float width, float height) {
+Layout MakeLayout() {
     Layout r{};
-    r.source = D2D1::RectF(kPad, 64, kPad + kSideW, 136);
-    r.refresh = D2D1::RectF(kPad + kSideW - 30, 72, kPad + kSideW - 10, 92);
+    r.source = {kPad, 64, kPad + kSideW, 136};
+    r.refresh = {kPad + kSideW - 30, 72, kPad + kSideW - 10, 92};
     for (int i = 0; i < 5; ++i) {
-        const float y = 178.0f + i * 39.0f;
-        r.presets[i] = D2D1::RectF(kPad, y, kPad + kSideW, y + 34);
+        const int y = 178 + i * 39;
+        r.presets[i] = {kPad, y, kPad + kSideW, y + 34};
     }
-    r.slider = D2D1::RectF(kPad, 424, kPad + kSideW, 450);
-    r.play = D2D1::RectF(kRightX, 506, kRightX + 168, 550);
-    r.update = D2D1::RectF(width - 220, height - 52, width - kPad, height - 20);
-    r.wall = D2D1::RectF(kRightX, 58, width - kPad, 488);
+    r.slider = {kPad, 424, kPad + kSideW, 450};
+    r.play = {kRightX, 506, kRightX + 168, 550};
+    r.update = {kWindowW - 220, kWindowH - 52, kWindowW - kPad, kWindowH - 20};
+    r.wall = {kRightX, 58, kWindowW - kPad, 488};
     return r;
 }
 
-bool InRect(float x, float y, const D2D1_RECT_F& r) {
+bool InRect(int x, int y, const RECT& r) {
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }
 
-void SetColor(ID2D1SolidColorBrush* brush, const D2D1_COLOR_F& color) {
-    brush->SetColor(color);
+void Fill(HDC dc, const RECT& r, HBRUSH brush) {
+    FillRect(dc, &r, brush);
 }
 
-void FillRounded(Gfx& g, const D2D1_RECT_F& rect, float radius, const D2D1_COLOR_F& color) {
-    SetColor(g.brush.Get(), color);
-    g.rt->FillRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), g.brush.Get());
+void Round(HDC dc, const RECT& r, int radius, HBRUSH fill, HPEN border = nullptr) {
+    HGDIOBJ old_brush = SelectObject(dc, fill);
+    HGDIOBJ old_pen = SelectObject(dc, border ? border : GetStockObject(NULL_PEN));
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, radius, radius);
+    SelectObject(dc, old_brush);
+    SelectObject(dc, old_pen);
 }
 
-void StrokeRounded(Gfx& g, const D2D1_RECT_F& rect, float radius, const D2D1_COLOR_F& color,
-                   float width = 1.0f) {
-    SetColor(g.brush.Get(), color);
-    g.rt->DrawRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), g.brush.Get(), width);
+void Line(HDC dc, int x1, int y1, int x2, int y2, HPEN pen) {
+    HGDIOBJ old = SelectObject(dc, pen);
+    MoveToEx(dc, x1, y1, nullptr);
+    LineTo(dc, x2, y2);
+    SelectObject(dc, old);
 }
 
-void Text(Gfx& g, const std::wstring& text,
-          const Microsoft::WRL::ComPtr<IDWriteTextFormat>& format,
-          const D2D1_RECT_F& rect, const D2D1_COLOR_F& color,
-          D2D1_DRAW_TEXT_OPTIONS options = D2D1_DRAW_TEXT_OPTIONS_CLIP) {
-    SetColor(g.brush.Get(), color);
-    g.rt->DrawText(text.c_str(), static_cast<UINT32>(text.size()), format.Get(), rect,
-                   g.brush.Get(), options, DWRITE_MEASURING_MODE_NATURAL);
+void Text(HDC dc, const std::wstring& text, HFONT font, RECT r, COLORREF color,
+          UINT flags = DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX) {
+    HGDIOBJ old = SelectObject(dc, font);
+    SetTextColor(dc, color);
+    DrawTextW(dc, text.c_str(), -1, &r, flags | DT_NOPREFIX);
+    SelectObject(dc, old);
 }
 
-void CreateFormat(Gfx& g, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight,
-                  DWRITE_TEXT_ALIGNMENT align, DWRITE_PARAGRAPH_ALIGNMENT paragraph,
-                  Microsoft::WRL::ComPtr<IDWriteTextFormat>& out) {
-    g.dwrite->CreateTextFormat(family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-                               DWRITE_FONT_STRETCH_NORMAL, size, L"ru-ru", &out);
-    out->SetTextAlignment(align);
-    out->SetParagraphAlignment(paragraph);
-    out->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-}
-
-bool CreateGraphics(Gfx& g) {
-    if (g.factory) return true;
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, g.factory.GetAddressOf())))
-        return false;
-    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                   reinterpret_cast<IUnknown**>(g.dwrite.GetAddressOf())))) {
-        return false;
-    }
-
-    CreateFormat(g, L"Segoe UI", 11, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, g.brand);
-    CreateFormat(g, L"Segoe UI", 31, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, g.display);
-    g.display->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 34.0f, 28.0f);
-    CreateFormat(g, L"Segoe UI", 11, DWRITE_FONT_WEIGHT_NORMAL,
-                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, g.body);
-    CreateFormat(g, L"Segoe UI", 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, g.bodyBold);
-    CreateFormat(g, L"Segoe UI", 9, DWRITE_FONT_WEIGHT_NORMAL,
-                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, g.smallText);
-    CreateFormat(g, L"Segoe UI", 9, DWRITE_FONT_WEIGHT_NORMAL,
-                 DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, g.smallRight);
-    CreateFormat(g, L"Segoe UI", 8.5f, DWRITE_FONT_WEIGHT_NORMAL,
-                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, g.tiny);
-    CreateFormat(g, L"Segoe UI", 8.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, g.label);
-    CreateFormat(g, L"Segoe UI", 11, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                 DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, g.button);
-    CreateFormat(g, L"Segoe UI", 9, DWRITE_FONT_WEIGHT_NORMAL,
-                 DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, g.chip);
-    CreateFormat(g, L"Segoe UI", 16, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                 DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, g.iconText);
-    CreateFormat(g, L"Consolas", 14, DWRITE_FONT_WEIGHT_NORMAL,
-                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, g.mono);
-    CreateFormat(g, L"Consolas", 9, DWRITE_FONT_WEIGHT_NORMAL,
-                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, g.monoSmall);
-    return true;
-}
-
-bool CreateRenderTarget(AppState& app) {
-    if (!CreateGraphics(app.gfx)) return false;
-    RECT rc{};
-    GetClientRect(app.hwnd, &rc);
-    const D2D1_SIZE_U size = D2D1::SizeU(static_cast<UINT32>(rc.right), static_cast<UINT32>(rc.bottom));
-    const D2D1_HWND_RENDER_TARGET_PROPERTIES props =
-        D2D1::HwndRenderTargetProperties(app.hwnd, size);
-    const D2D1_RENDER_TARGET_PROPERTIES rt_props = D2D1::RenderTargetProperties(
-        D2D1_RENDER_TARGET_TYPE_DEFAULT,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
-    if (FAILED(app.gfx.factory->CreateHwndRenderTarget(rt_props, props, &app.gfx.rt))) {
-        return false;
-    }
-    app.gfx.rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    return SUCCEEDED(app.gfx.rt->CreateSolidColorBrush(C(0xFFFFFF), &app.gfx.brush));
-}
-
-struct PresetInfo {
+const struct PresetInfo {
     int id;
     const wchar_t* title;
     const wchar_t* subtitle;
-};
-
-const PresetInfo kPresets[] = {
+} kPresets[] = {
     {4, L"Клуб", L"кафель и жесть"},
     {3, L"Сосед за стеной", L"максимальная изоляция"},
     {1, L"Кухня", L"ближе к залу"},
@@ -230,266 +262,234 @@ const PresetInfo kPresets[] = {
     {0, L"Туалет", L"кафель, дверь закрыта"},
 };
 
-int PresetRow(int id) {
-    for (int i = 0; i < 5; ++i) {
-        if (kPresets[i].id == id) return i;
-    }
-    return 0;
-}
-
-void DrawPresetGlyph(Gfx& g, const D2D1_RECT_F& r, int id, const D2D1_COLOR_F& color) {
-    StrokeRounded(g, r, 4, color, 1.0f);
-    SetColor(g.brush.Get(), color);
-    const float x = r.left;
-    const float y = r.top;
+void DrawPresetGlyph(HDC dc, const RECT& r, int id, COLORREF color) {
+    HPEN pen = CreatePen(PS_SOLID, 1, color);
+    HBRUSH brush = CreateSolidBrush(color);
+    HGDIOBJ old_pen = SelectObject(dc, pen);
+    HGDIOBJ old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, 8, 8);
+    const int x = r.left;
+    const int y = r.top;
     switch (id) {
         case 0:
             for (int i = 1; i <= 3; ++i) {
-                const float tx = x + i * 4.0f;
-                g.rt->DrawLine(D2D1::Point2F(tx, y + 4), D2D1::Point2F(tx, y + 14),
-                               g.brush.Get(), 1.0f);
+                MoveToEx(dc, x + i * 4, y + 4, nullptr);
+                LineTo(dc, x + i * 4, y + 14);
             }
             break;
         case 1:
-            g.rt->DrawLine(D2D1::Point2F(x + 4, y + 7), D2D1::Point2F(x + 14, y + 7),
-                           g.brush.Get(), 1.0f);
-            g.rt->DrawLine(D2D1::Point2F(x + 4, y + 12), D2D1::Point2F(x + 12, y + 12),
-                           g.brush.Get(), 1.0f);
+            MoveToEx(dc, x + 4, y + 7, nullptr);
+            LineTo(dc, x + 14, y + 7);
+            MoveToEx(dc, x + 4, y + 12, nullptr);
+            LineTo(dc, x + 12, y + 12);
             break;
         case 2:
-            g.rt->DrawLine(D2D1::Point2F(x + 4, y + 14), D2D1::Point2F(x + 14, y + 4),
-                           g.brush.Get(), 1.0f);
+            MoveToEx(dc, x + 4, y + 14, nullptr);
+            LineTo(dc, x + 14, y + 4);
             break;
-        case 3:
-            g.rt->FillRectangle(D2D1::RectF(x + 7, y + 3, x + 11, y + 15), g.brush.Get());
+        case 3: {
+            SelectObject(dc, brush);
+            RECT bar{x + 7, y + 3, x + 11, y + 15};
+            FillRect(dc, &bar, brush);
+            SelectObject(dc, GetStockObject(NULL_BRUSH));
             break;
+        }
         default:
+            SelectObject(dc, brush);
             for (int yy = 5; yy <= 13; yy += 4) {
                 for (int xx = 5; xx <= 13; xx += 4) {
-                    g.rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + xx, y + yy), 1.1f, 1.1f),
-                                      g.brush.Get());
+                    Ellipse(dc, x + xx - 1, y + yy - 1, x + xx + 2, y + yy + 2);
                 }
             }
+            SelectObject(dc, GetStockObject(NULL_BRUSH));
             break;
     }
+    SelectObject(dc, old_brush);
+    SelectObject(dc, old_pen);
+    DeleteObject(brush);
+    DeleteObject(pen);
 }
 
-void DrawGlows(AppState& app) {
-    Gfx& g = app.gfx;
-    SetColor(g.brush.Get(), C(0xD9A066, 0.055f));
-    g.rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(860, 20), 330, 250), g.brush.Get());
-    SetColor(g.brush.Get(), C(0x7F9B92, 0.045f));
-    g.rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(30, 660), 360, 280), g.brush.Get());
+void DrawTitleBar(AppState& app) {
+    HDC dc = app.gfx.dc;
+    RECT bar{0, 0, kWindowW, 34};
+    Fill(dc, bar, app.gfx.bg);
+    Line(dc, 0, 34, kWindowW, 34, app.gfx.line_pen);
+    Text(dc, L"CLOSET MUSIC", app.gfx.brand, {20, 8, 180, 26}, kInk);
+    Text(dc, L"музыка из соседней комнаты", app.gfx.tiny, {150, 10, 420, 26}, kDim);
+    Line(dc, kWindowW - 76, 17, kWindowW - 60, 17, app.gfx.close_pen);
+    Line(dc, kWindowW - 39, 12, kWindowW - 29, 22, app.gfx.close_pen);
+    Line(dc, kWindowW - 29, 12, kWindowW - 39, 22, app.gfx.close_pen);
 }
 
 void DrawSource(AppState& app, const Layout& l) {
-    Gfx& g = app.gfx;
-    FillRounded(g, l.source, 11, kPanel);
-    StrokeRounded(g, l.source, 11,
-                  app.hover == 2 ? C(0xD9A066, 0.55f) : kLine, 1.0f);
+    HDC dc = app.gfx.dc;
+    Round(dc, l.source, 22, app.gfx.panel,
+          app.hover == 2 ? app.gfx.amber_pen : app.gfx.line_pen);
 
-    const D2D1_RECT_F icon = D2D1::RectF(l.source.left + 12, l.source.top + 12,
-                                         l.source.left + 52, l.source.top + 52);
-    FillRounded(g, icon, 9, C(0xD9A066));
-    SetColor(g.brush.Get(), C(0xC96F5F, 0.65f));
-    g.rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(icon.right - 4, icon.top + 7), 22, 22),
-                      g.brush.Get());
-    SetColor(g.brush.Get(), C(0x6B7F9E, 0.45f));
-    g.rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(icon.left + 5, icon.bottom - 4), 20, 20),
-                      g.brush.Get());
+    RECT icon{l.source.left + 12, l.source.top + 12, l.source.left + 52, l.source.top + 52};
+    Round(dc, icon, 18, app.gfx.amber, nullptr);
+    HGDIOBJ old = SelectObject(dc, app.gfx.rose);
+    Ellipse(dc, icon.right - 28, icon.top - 8, icon.right + 16, icon.top + 36);
+    SelectObject(dc, app.gfx.sage);
+    Ellipse(dc, icon.left - 12, icon.bottom - 32, icon.left + 32, icon.bottom + 12);
+    SelectObject(dc, old);
+
     std::wstring letter = L"?";
     if (app.selected >= 0 && app.selected < static_cast<int>(app.sessions.size())) {
         const std::wstring& name = app.sessions[app.selected].name;
         if (!name.empty()) letter = std::wstring(1, static_cast<wchar_t>(towupper(name[0])));
     }
-    Text(g, letter, g.iconText,
-         D2D1::RectF(icon.left, icon.top, icon.right, icon.bottom), C(0x171512));
+    Text(dc, letter, app.gfx.icon, icon, C(0x171512),
+         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    Text(g, L"ИСТОЧНИК", g.label,
-         D2D1::RectF(l.source.left + 64, l.source.top + 9, l.source.right - 10,
-                     l.source.top + 22),
+    Text(dc, L"ИСТОЧНИК", app.gfx.label,
+         {l.source.left + 64, l.source.top + 8, l.source.right - 10, l.source.top + 22},
          kDim);
     std::wstring name = L"Нет источника";
     if (app.selected >= 0 && app.selected < static_cast<int>(app.sessions.size())) {
         name = app.sessions[app.selected].name;
     }
-    Text(g, name, g.bodyBold,
-         D2D1::RectF(l.source.left + 64, l.source.top + 23, l.source.right - 12,
-                     l.source.top + 40),
-         kInk);
+    Text(dc, name, app.gfx.body_bold,
+         {l.source.left + 64, l.source.top + 23, l.source.right - 12, l.source.top + 42},
+         kInk, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 
-    const float base = l.source.top + 48;
+    const int base = l.source.top + 48;
     const float peak = (app.selected >= 0 && app.selected < static_cast<int>(app.sessions.size()))
                            ? app.sessions[app.selected].peak
                            : 0.0f;
     for (int i = 0; i < 6; ++i) {
-        float h = 3.0f + 6.0f * (0.35f + 0.65f * peak);
-        if (app.engine.running()) {
-            h = 4.0f + 7.0f * (0.5f + 0.5f * std::sin(app.phase * 1.7f + i * 0.8f));
-        }
-        const float x = l.source.left + 64 + i * 6.0f;
-        SetColor(g.brush.Get(), kSage);
-        g.rt->FillRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(x, base - h, x + 3, base), 1.5f, 1.5f),
-            g.brush.Get());
+        const int h = 3 + static_cast<int>(6.0f * (0.35f + 0.65f * peak));
+        RECT bar{l.source.left + 64 + i * 6, base - h, l.source.left + 67 + i * 6, base};
+        Fill(dc, bar, app.gfx.sage);
     }
 
-    FillRounded(g, l.refresh, 10,
-                app.hover == 3 ? C(0xF2EADF, 0.10f) : C(0xF2EADF, 0.04f));
-    Text(g, L"↻", g.button,
-         D2D1::RectF(l.refresh.left, l.refresh.top - 1, l.refresh.right, l.refresh.bottom),
-         app.hover == 3 ? kInk : kMuted);
+    Round(dc, l.refresh, 10, app.hover == 3 ? app.gfx.hover : app.gfx.panel2, nullptr);
+    Text(dc, L"↻", app.gfx.button, l.refresh, app.hover == 3 ? kInk : kMuted,
+         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 }
 
 void DrawSidebar(AppState& app, const Layout& l) {
-    Gfx& g = app.gfx;
+    HDC dc = app.gfx.dc;
     DrawSource(app, l);
-
-    Text(g, L"КОМНАТА", g.label, D2D1::RectF(kPad, 155, kPad + kSideW, 170), kDim);
+    Text(dc, L"КОМНАТА", app.gfx.label, {kPad, 155, kPad + kSideW, 170}, kDim);
     for (int i = 0; i < 5; ++i) {
         const PresetInfo& p = kPresets[i];
         const bool active = app.preset == p.id;
         const bool hovered = app.hover == 10 + i;
-        const D2D1_COLOR_F fill = active ? C(0xD9A066, 0.10f)
-                                         : (hovered ? C(0xF2EADF, 0.055f) : kPanel);
-        FillRounded(g, l.presets[i], 8, fill);
-        StrokeRounded(g, l.presets[i], 8,
-                      active ? C(0xD9A066, 0.30f) : (hovered ? C(0xF2EADF, 0.18f) : kLine),
-                      1.0f);
-        const D2D1_RECT_F glyph = D2D1::RectF(l.presets[i].left + 10,
-                                             l.presets[i].top + 8,
-                                             l.presets[i].left + 28,
-                                             l.presets[i].top + 26);
-        DrawPresetGlyph(g, glyph, p.id, active ? kAmber : kMuted);
-        Text(g, p.title, g.body,
-             D2D1::RectF(l.presets[i].left + 38, l.presets[i].top + 5,
-                         l.presets[i].right - 18, l.presets[i].top + 20),
-             active ? kInk : kMuted);
-        Text(g, p.subtitle, g.tiny,
-             D2D1::RectF(l.presets[i].left + 38, l.presets[i].top + 19,
-                         l.presets[i].right - 10, l.presets[i].top + 32),
-             kDim);
+        Round(dc, l.presets[i], 16, active ? app.gfx.amber_soft
+                                           : (hovered ? app.gfx.hover : app.gfx.panel),
+              active ? app.gfx.amber_pen : app.gfx.line_pen);
+        RECT glyph{l.presets[i].left + 10, l.presets[i].top + 8, l.presets[i].left + 28,
+                   l.presets[i].top + 26};
+        DrawPresetGlyph(dc, glyph, p.id, active ? kAmber : kMuted);
+        Text(dc, p.title, app.gfx.body,
+             {l.presets[i].left + 38, l.presets[i].top + 4, l.presets[i].right - 18,
+              l.presets[i].top + 20},
+             active ? kInk : kMuted, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+        Text(dc, p.subtitle, app.gfx.tiny,
+             {l.presets[i].left + 38, l.presets[i].top + 19, l.presets[i].right - 10,
+              l.presets[i].top + 33},
+             kDim, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
         if (active) {
-            SetColor(g.brush.Get(), kAmber);
-            g.rt->FillEllipse(D2D1::Ellipse(
-                                  D2D1::Point2F(l.presets[i].right - 12, l.presets[i].top + 17),
-                                  2.5f, 2.5f),
-                              g.brush.Get());
+            HGDIOBJ old = SelectObject(dc, app.gfx.amber);
+            Ellipse(dc, l.presets[i].right - 15, l.presets[i].top + 14,
+                    l.presets[i].right - 9, l.presets[i].top + 20);
+            SelectObject(dc, old);
         }
     }
 
-    Text(g, L"ТИШЕ НА", g.label, D2D1::RectF(kPad, 394, kPad + 120, 410), kDim);
+    Text(dc, L"ТИШЕ НА", app.gfx.label, {kPad, 394, kPad + 120, 410}, kDim);
     wchar_t level[32];
     swprintf_s(level, L"%d дБ", app.level);
-    Text(g, level, g.smallRight,
-         D2D1::RectF(kPad + kSideW - 100, 392, kPad + kSideW, 410), kInk);
+    Text(dc, level, app.gfx.small_text,
+         {kPad + kSideW - 100, 392, kPad + kSideW, 410}, kInk,
+         DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
 
-    const float track_y = 431.0f;
-    SetColor(g.brush.Get(), C(0xF2EADF, 0.12f));
-    g.rt->DrawLine(D2D1::Point2F(kPad, track_y), D2D1::Point2F(kPad + kSideW, track_y),
-                   g.brush.Get(), 3.0f);
-    const float t = static_cast<float>(app.level) / 18.0f;
-    const float knob_x = kPad + t * kSideW;
-    SetColor(g.brush.Get(), kAmber);
-    g.rt->DrawLine(D2D1::Point2F(kPad, track_y), D2D1::Point2F(knob_x, track_y),
-                   g.brush.Get(), 3.0f);
-    g.rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(knob_x, track_y), 6.0f, 6.0f),
-                      g.brush.Get());
+    const int track_y = 431;
+    Line(dc, kPad, track_y, kPad + kSideW, track_y, app.gfx.muted_pen);
+    const int knob_x = kPad + app.level * kSideW / 18;
+    Line(dc, kPad, track_y, knob_x, track_y, app.gfx.amber_pen);
+    HGDIOBJ old = SelectObject(dc, app.gfx.amber);
+    Ellipse(dc, knob_x - 6, track_y - 6, knob_x + 6, track_y + 6);
+    SelectObject(dc, old);
 
-    Text(g, L"0.5% оригинала · DSP", g.tiny,
-         D2D1::RectF(kPad, 468, kPad + kSideW, 486), kDim);
+    Text(dc, L"0.5% оригинала · DSP", app.gfx.tiny, {kPad, 468, kPad + kSideW, 486}, kDim);
     std::wstring version = L"v";
     version += kAppVersion;
-    Text(g, version, g.tiny, D2D1::RectF(kPad, 650, kPad + 100, 668), kDim);
+    Text(dc, version, app.gfx.tiny, {kPad, 650, kPad + 100, 668}, kDim);
 }
 
 void DrawWall(AppState& app, const Layout& l) {
-    Gfx& g = app.gfx;
-    FillRounded(g, l.wall, 14, C(0x171A1F));
-    g.rt->PushAxisAlignedClip(l.wall, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    SetColor(g.brush.Get(), C(0xD9A066, 0.14f));
-    g.rt->FillEllipse(
-        D2D1::Ellipse(D2D1::Point2F(l.wall.right - 130, l.wall.top + 70), 260, 210),
-        g.brush.Get());
-    SetColor(g.brush.Get(), C(0x7F9B92, 0.10f));
-    g.rt->FillEllipse(
-        D2D1::Ellipse(D2D1::Point2F(l.wall.left + 80, l.wall.bottom - 30), 240, 170),
-        g.brush.Get());
-    SetColor(g.brush.Get(), C(0xF2EADF, 0.055f));
+    HDC dc = app.gfx.dc;
+    Round(dc, l.wall, 28, app.gfx.wall, app.gfx.line_pen);
+
+    int saved = SaveDC(dc);
+    IntersectClipRect(dc, l.wall.left, l.wall.top, l.wall.right, l.wall.bottom);
     for (int i = 0; i < 3; ++i) {
-        g.rt->DrawEllipse(
-            D2D1::Ellipse(D2D1::Point2F(l.wall.right - 160, l.wall.top + 40),
-                          70.0f + i * 34.0f, 70.0f + i * 34.0f),
-            g.brush.Get(), 1.0f);
+        HGDIOBJ old_pen = SelectObject(dc, app.gfx.line_pen);
+        HGDIOBJ old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        Ellipse(dc, l.wall.right - 220 - i * 34, l.wall.top - 30 - i * 34,
+                l.wall.right - 80 + i * 34, l.wall.top + 110 + i * 34);
+        SelectObject(dc, old_pen);
+        SelectObject(dc, old_brush);
     }
-    g.rt->PopAxisAlignedClip();
-    StrokeRounded(g, l.wall, 14, C(0xF2EADF, 0.12f), 1.0f);
+    RestoreDC(dc, saved);
 
-    Text(g, L"ЗА СТЕНОЙ", g.label,
-         D2D1::RectF(l.wall.left + 26, l.wall.top + 22, l.wall.right - 26,
-                     l.wall.top + 38),
-         kAmber);
-    Text(g, L"Слышно только то,\nчто прошло\nсквозь стену.", g.display,
-         D2D1::RectF(l.wall.left + 26, l.wall.top + 46, l.wall.left + 470,
-                     l.wall.top + 176),
-         kInk);
-
-    const float chip_y = l.wall.top + 188;
-    const struct {
-        const wchar_t* text;
-        float width;
-    } chips[] = {{L"0.5% оригинала", 112}, {L"−46 дБ", 64}, {L"без кабеля", 88}};
-    float chip_x = l.wall.left + 26;
+    Text(dc, L"ЗА СТЕНОЙ", app.gfx.label,
+         {l.wall.left + 26, l.wall.top + 22, l.wall.right - 26, l.wall.top + 38}, kAmber);
+    const wchar_t* lines[] = {L"Слышно только то,", L"что прошло", L"сквозь стену."};
     for (int i = 0; i < 3; ++i) {
-        const D2D1_RECT_F r = D2D1::RectF(chip_x, chip_y, chip_x + chips[i].width, chip_y + 23);
-        FillRounded(g, r, 12, i == 0 ? C(0xD9A066, 0.10f) : C(0xF2EADF, 0.03f));
-        StrokeRounded(g, r, 12, i == 0 ? C(0xD9A066, 0.35f) : C(0xF2EADF, 0.15f), 1.0f);
-        Text(g, chips[i].text, g.chip,
-             D2D1::RectF(r.left, r.top - 1, r.right, r.bottom), i == 0 ? kAmber : kMuted);
+        Text(dc, lines[i], app.gfx.display,
+             {l.wall.left + 26, l.wall.top + 44 + i * 34, l.wall.left + 500,
+              l.wall.top + 44 + i * 34 + 34},
+             kInk, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+    }
+
+    const int chip_y = l.wall.top + 188;
+    struct Chip { const wchar_t* text; int width; };
+    const Chip chips[] = {{L"0.5% оригинала", 112}, {L"-46 дБ", 64}, {L"без кабеля", 88}};
+    int chip_x = l.wall.left + 26;
+    for (int i = 0; i < 3; ++i) {
+        RECT r{chip_x, chip_y, chip_x + chips[i].width, chip_y + 23};
+        Round(dc, r, 22, i == 0 ? app.gfx.amber_soft : app.gfx.panel2,
+              i == 0 ? app.gfx.amber_pen : app.gfx.line_pen);
+        Text(dc, chips[i].text, app.gfx.chip, r, i == 0 ? kAmber : kMuted,
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         chip_x += chips[i].width + 6;
     }
 
-    const float base = l.wall.bottom - 28;
-    const float max_h = 54.0f;
-    const float start = l.wall.left + 26;
-    const float width = l.wall.right - l.wall.left - 52;
+    const int base = l.wall.bottom - 28;
+    const int start = l.wall.left + 26;
+    const int width = l.wall.right - l.wall.left - 52;
     const int bars = 44;
-    const float step = width / bars;
-    const float energy = app.engine.running()
-                             ? std::clamp((app.engine.source_lufs() + 60.0f) / 40.0f, 0.12f, 1.0f)
-                             : 0.12f;
     for (int i = 0; i < bars; ++i) {
-        float h = 3.0f;
+        int h = 3;
         if (app.engine.running()) {
-            const float envelope = 0.45f + 0.55f * std::sin(i * 0.73f + 1.2f);
-            const float wave = 0.5f + 0.5f * std::sin(app.phase * 2.2f + i * 0.55f);
-            h = 5.0f + max_h * energy * envelope * wave;
+            const float envelope = 0.35f + 0.65f * std::fabs(std::sin(i * 0.71f + 0.8f));
+            h = 5 + static_cast<int>(34.0f * envelope);
         }
-        const float x = start + i * step;
-        SetColor(g.brush.Get(), C(0xD9A066, app.engine.running() ? 0.82f : 0.28f));
-        g.rt->FillRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(x, base - h, x + 3, base), 1.5f, 1.5f),
-            g.brush.Get());
+        const int x = start + i * width / bars;
+        RECT bar{x, base - h, x + 3, base};
+        Fill(dc, bar, app.gfx.amber);
     }
 }
 
 void DrawMain(AppState& app, const Layout& l) {
-    Gfx& g = app.gfx;
-    Text(g, L"СЕЙЧАС ИГРАЕТ", g.label,
-         D2D1::RectF(kRightX, 42, kRightX + 200, 56), kDim);
+    HDC dc = app.gfx.dc;
+    Text(dc, L"СЕЙЧАС ИГРАЕТ", app.gfx.label, {kRightX, 42, kRightX + 200, 56}, kDim);
     if (app.engine.running()) {
-        Text(g, L"● LIVE", g.smallRight,
-             D2D1::RectF(l.wall.right - 120, 42, l.wall.right, 56), kSage);
+        Text(dc, L"● LIVE", app.gfx.small_text, {l.wall.right - 120, 42, l.wall.right, 56}, kSage,
+             DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
     }
     DrawWall(app, l);
 
     const bool play_hover = app.hover == 1;
-    FillRounded(g, l.play, 10, play_hover ? kAmber : kInk);
-    Text(g, app.engine.running() ? L"■ Выключить" : L"▶ Включить", g.button,
-         D2D1::RectF(l.play.left, l.play.top, l.play.right, l.play.bottom),
-         C(0x171512));
+    Round(dc, l.play, 20, play_hover ? app.gfx.amber : app.gfx.ink, nullptr);
+    Text(dc, app.engine.running() ? L"■ Выключить" : L"▶ Включить", app.gfx.button, l.play,
+         C(0x171512), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-    const float lufs_x = l.play.right + 24;
+    const int lufs_x = l.play.right + 24;
     const float lufs = app.engine.running() ? app.engine.source_lufs() : -70.0f;
     wchar_t value[32];
     if (lufs > -60.0f) {
@@ -500,79 +500,72 @@ void DrawMain(AppState& app, const Layout& l) {
     } else {
         wcscpy_s(value, L"—");
     }
-    Text(g, value, g.mono, D2D1::RectF(lufs_x, 508, lufs_x + 90, 530), kInk);
-    Text(g, L"LUFS источника", g.tiny,
-         D2D1::RectF(lufs_x, 530, lufs_x + 120, 545), kDim);
+    Text(dc, value, app.gfx.mono, {lufs_x, 508, lufs_x + 90, 530}, kInk);
+    Text(dc, L"LUFS источника", app.gfx.tiny, {lufs_x, 530, lufs_x + 120, 545}, kDim);
 
     const std::wstring out = app.output_name.empty() ? L"Динамики" : app.output_name;
-    Text(g, out, g.smallRight,
-         D2D1::RectF(l.wall.right - 280, 508, l.wall.right, 524), kMuted);
+    Text(dc, out, app.gfx.small_text, {l.wall.right - 280, 508, l.wall.right, 524}, kMuted,
+         DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     wchar_t rate[32];
     swprintf_s(rate, L"%d кГц", app.engine.running() ? app.engine.sample_rate() : 48000);
-    Text(g, rate, g.smallRight,
-         D2D1::RectF(l.wall.right - 280, 524, l.wall.right, 540), kDim);
+    Text(dc, rate, app.gfx.small_text, {l.wall.right - 280, 524, l.wall.right, 540}, kDim,
+         DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
 
     if (app.update_ready || app.updating) {
-        const bool hover = app.hover == 20;
-        FillRounded(g, l.update, 8, hover ? C(0xD9A066, 0.14f) : C(0xF2EADF, 0.03f));
-        StrokeRounded(g, l.update, 8, C(0xD9A066, 0.35f), 1.0f);
-        std::wstring label = app.updating
-                                 ? L"Загрузка…"
-                                 : (L"Обновить до " + app.update_info.version);
-        Text(g, label, g.button,
-             D2D1::RectF(l.update.left, l.update.top - 1, l.update.right, l.update.bottom),
-             kAmber);
+        Round(dc, l.update, 16, app.hover == 20 ? app.gfx.amber_soft : app.gfx.panel2,
+              app.gfx.amber_pen);
+        std::wstring label = app.updating ? L"Загрузка…"
+                                          : (L"Обновить до " + app.update_info.version);
+        Text(dc, label, app.gfx.button, l.update, kAmber,
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
 }
 
 void DrawDropdown(AppState& app, const Layout& l) {
-    Gfx& g = app.gfx;
     if (!app.dropdown) return;
+    HDC dc = app.gfx.dc;
     const int count = std::min<int>(static_cast<int>(app.sessions.size()), 7);
-    const float top = l.source.bottom + 4;
-    const float height = 8.0f + (count > 0 ? count : 1) * 34.0f;
-    const D2D1_RECT_F panel = D2D1::RectF(l.source.left, top, l.source.right, top + height);
-    FillRounded(g, panel, 10, C(0x14171B));
-    StrokeRounded(g, panel, 10, kLine, 1.0f);
-
+    const int top = l.source.bottom + 4;
+    const int height = 8 + (count > 0 ? count : 1) * 34;
+    RECT panel{l.source.left, top, l.source.right, top + height};
+    Round(dc, panel, 18, app.gfx.panel2, app.gfx.line_pen);
     if (count == 0) {
-        Text(g, L"Нет активных сессий", g.smallText,
-             D2D1::RectF(panel.left + 12, panel.top + 8, panel.right - 12, panel.bottom - 8),
-             kDim);
+        Text(dc, L"Нет активных сессий", app.gfx.small_text,
+             {panel.left + 12, panel.top + 8, panel.right - 12, panel.bottom - 8}, kDim);
         return;
     }
     for (int i = 0; i < count; ++i) {
-        const D2D1_RECT_F row = D2D1::RectF(panel.left + 4, panel.top + 4 + i * 34,
-                                            panel.right - 4, panel.top + 4 + i * 34 + 32);
+        RECT row{panel.left + 4, panel.top + 4 + i * 34, panel.right - 4,
+                 panel.top + 4 + i * 34 + 32};
         if (i == app.selected || app.hover == 100 + i) {
-            FillRounded(g, row, 7, C(0xD9A066, i == app.selected ? 0.12f : 0.07f));
+            Round(dc, row, 14, i == app.selected ? app.gfx.amber_soft : app.gfx.hover, nullptr);
         }
         std::wstring name = app.sessions[i].name;
         if (app.sessions[i].peak > 0.001f) name = L"▶ " + name;
-        Text(g, name, g.smallText,
-             D2D1::RectF(row.left + 8, row.top + 3, row.right - 8, row.top + 18),
-             i == app.selected ? kInk : kMuted);
+        Text(dc, name, app.gfx.small_text,
+             {row.left + 8, row.top + 2, row.right - 8, row.top + 18},
+             i == app.selected ? kInk : kMuted,
+             DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
         wchar_t pid[32];
         swprintf_s(pid, L"pid %lu", app.sessions[i].pid);
-        Text(g, pid, g.monoSmall,
-             D2D1::RectF(row.left + 8, row.top + 17, row.right - 8, row.top + 31), kDim);
+        Text(dc, pid, app.gfx.mono_small,
+             {row.left + 8, row.top + 17, row.right - 8, row.top + 31}, kDim);
     }
 }
 
-int HitTest(AppState& app, float x, float y) {
-    const Layout l = MakeLayout(kWindowW, kWindowH);
+int HitTest(AppState& app, int x, int y) {
+    const Layout l = MakeLayout();
     if (app.dropdown) {
-        const float top = l.source.bottom + 4;
+        const int top = l.source.bottom + 4;
         const int count = std::min<int>(static_cast<int>(app.sessions.size()), 7);
         for (int i = 0; i < count; ++i) {
-            const D2D1_RECT_F row = D2D1::RectF(l.source.left + 4, top + 4 + i * 34,
-                                                l.source.right - 4, top + 4 + i * 34 + 32);
+            RECT row{l.source.left + 4, top + 4 + i * 34, l.source.right - 4,
+                     top + 4 + i * 34 + 32};
             if (InRect(x, y, row)) return 100 + i;
         }
-        if (InRect(x, y, D2D1::RectF(l.source.left, top, l.source.right,
-                                     top + 8 + (count ? count : 1) * 34))) {
-            return 99;
-        }
+        RECT panel{l.source.left, top, l.source.right,
+                   top + 8 + (count ? count : 1) * 34};
+        if (InRect(x, y, panel)) return 99;
     }
     if (app.update_ready || app.updating) {
         if (InRect(x, y, l.update)) return 20;
@@ -601,8 +594,8 @@ void RefreshSources(AppState& app) {
     }
 }
 
-void UpdateLevel(AppState& app, float x) {
-    const float t = std::clamp((x - kPad) / kSideW, 0.0f, 1.0f);
+void UpdateLevel(AppState& app, int x) {
+    const float t = std::clamp(static_cast<float>(x - kPad) / kSideW, 0.0f, 1.0f);
     app.level = static_cast<int>(std::lround(t * 18.0f));
     if (app.engine.running()) app.engine.Update(app.preset, static_cast<float>(app.level));
 }
@@ -620,6 +613,7 @@ void StartEngine(AppState& app) {
         MessageBoxW(app.hwnd, message.c_str(), L"Closet Music", MB_OK | MB_ICONERROR);
         return;
     }
+    app.output_name = app.engine.output_name();
     InvalidateRect(app.hwnd, nullptr, FALSE);
 }
 
@@ -663,43 +657,15 @@ void StartUpdate(AppState& app) {
     }).detach();
 }
 
-void DrawTitleBar(AppState& app) {
-    Gfx& g = app.gfx;
-    const float w = kWindowW;
-    SetColor(g.brush.Get(), C(0x0B0D10));
-    g.rt->FillRectangle(D2D1::RectF(0, 0, w, 34), g.brush.Get());
-    SetColor(g.brush.Get(), kLine);
-    g.rt->DrawLine(D2D1::Point2F(0, 34), D2D1::Point2F(w, 34), g.brush.Get(), 1.0f);
-
-    Text(g, L"CLOSET MUSIC", g.brand, D2D1::RectF(20, 8, 180, 26), kInk);
-    Text(g, L"музыка из соседней комнаты", g.tiny,
-         D2D1::RectF(150, 11, 420, 26), kDim);
-
-    // minimize
-    SetColor(g.brush.Get(), kMuted);
-    g.rt->DrawLine(D2D1::Point2F(w - 76, 17), D2D1::Point2F(w - 60, 17), g.brush.Get(), 1.0f);
-    // close
-    g.rt->DrawLine(D2D1::Point2F(w - 39, 12), D2D1::Point2F(w - 29, 22), g.brush.Get(), 1.0f);
-    g.rt->DrawLine(D2D1::Point2F(w - 29, 12), D2D1::Point2F(w - 39, 22), g.brush.Get(), 1.0f);
-}
-
 void Paint(AppState& app) {
     Gfx& g = app.gfx;
-    g.rt->BeginDraw();
-    g.rt->SetTransform(D2D1::Matrix3x2F::Identity());
-    g.rt->Clear(kBg);
-    DrawGlows(app);
-    const Layout l = MakeLayout(kWindowW, kWindowH);
+    if (!g.dc) return;
+    Fill(g.dc, {0, 0, kWindowW, kWindowH}, g.bg);
+    const Layout l = MakeLayout();
     DrawSidebar(app, l);
     DrawMain(app, l);
     DrawDropdown(app, l);
     DrawTitleBar(app);
-    const HRESULT hr = g.rt->EndDraw();
-    if (hr == D2DERR_RECREATE_TARGET) {
-        g.rt.Reset();
-        g.brush.Reset();
-        InvalidateRect(app.hwnd, nullptr, FALSE);
-    }
 }
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -736,7 +702,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(created));
             created->output_name = DefaultOutputName();
             RefreshSources(*created);
-            SetTimer(hwnd, TIMER_UI, 50, nullptr);
+            if (!created->gfx.Create(hwnd)) return -1;
+            SetTimer(hwnd, TIMER_UI, 500, nullptr);
 
             std::thread([hwnd] {
                 UpdateInfo info = CheckForUpdate(kAppVersion);
@@ -752,13 +719,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         }
         case WM_PAINT: {
             PAINTSTRUCT ps;
-            BeginPaint(hwnd, &ps);
-            if (app) {
-                if (!app->gfx.rt && !CreateRenderTarget(*app)) {
-                    EndPaint(hwnd, &ps);
-                    return 0;
-                }
+            HDC dc = BeginPaint(hwnd, &ps);
+            if (app && app->gfx.dc) {
                 Paint(*app);
+                BitBlt(dc, 0, 0, kWindowW, kWindowH, app->gfx.dc, 0, 0, SRCCOPY);
             }
             EndPaint(hwnd, &ps);
             return 0;
@@ -767,8 +731,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             return 1;
         case WM_MOUSEMOVE: {
             if (!app) break;
-            const float x = static_cast<float>(GET_X_LPARAM(lparam));
-            const float y = static_cast<float>(GET_Y_LPARAM(lparam));
+            const int x = GET_X_LPARAM(lparam);
+            const int y = GET_Y_LPARAM(lparam);
             if (app->dragging) UpdateLevel(*app, x);
             const int hover = HitTest(*app, x, y);
             if (hover != app->hover) {
@@ -790,8 +754,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         case WM_LBUTTONDOWN: {
             if (!app) break;
             SetCapture(hwnd);
-            const float x = static_cast<float>(GET_X_LPARAM(lparam));
-            const float y = static_cast<float>(GET_Y_LPARAM(lparam));
+            const int x = GET_X_LPARAM(lparam);
+            const int y = GET_Y_LPARAM(lparam);
             const int hit = HitTest(*app, x, y);
             if (app->dropdown) {
                 if (hit >= 100 && hit < 100 + static_cast<int>(app->sessions.size())) {
@@ -844,7 +808,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         }
         case WM_TIMER: {
             if (app && wparam == TIMER_UI && app->engine.running()) {
-                app->phase += 0.28f;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
@@ -873,17 +836,15 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             DestroyWindow(hwnd);
             return 0;
         }
-        case WM_ENDSESSION: {
-            if (app) app->engine.Stop();
-            return 0;
-        }
+        case WM_ENDSESSION:
         case WM_CLOSE: {
             if (app) app->engine.Stop();
-            DestroyWindow(hwnd);
+            if (message == WM_CLOSE) DestroyWindow(hwnd);
             return 0;
         }
         case WM_DESTROY: {
             KillTimer(hwnd, TIMER_UI);
+            if (app) app->gfx.Destroy();
             PostQuitMessage(0);
             return 0;
         }
@@ -909,8 +870,7 @@ int RunGui(HINSTANCE instance) {
     const DWORD style = WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU;
     HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, kClassName,
                                 L"Closet Music — музыка из соседней комнаты", style,
-                                CW_USEDEFAULT, CW_USEDEFAULT,
-                                static_cast<int>(kWindowW), static_cast<int>(kWindowH),
+                                CW_USEDEFAULT, CW_USEDEFAULT, kWindowW, kWindowH,
                                 nullptr, nullptr, instance, app);
     if (!hwnd) {
         delete app;
@@ -921,18 +881,9 @@ int RunGui(HINSTANCE instance) {
     DwmExtendFrameIntoClientArea(hwnd, &margins);
     int corner = 2;
     DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
-    BOOL dark = TRUE;
-    DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
-    DwmSetWindowAttribute(hwnd, 19, &dark, sizeof(dark));
-    const COLORREF caption = RGB(14, 16, 19);
-    const COLORREF caption_text = RGB(242, 234, 223);
-    const COLORREF border_color = RGB(36, 40, 46);
-    DwmSetWindowAttribute(hwnd, 35, &caption, sizeof(caption));
-    DwmSetWindowAttribute(hwnd, 36, &caption_text, sizeof(caption_text));
-    DwmSetWindowAttribute(hwnd, 34, &border_color, sizeof(border_color));
+
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
-    DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
 
     MSG message;
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
