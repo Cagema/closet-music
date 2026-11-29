@@ -23,7 +23,7 @@ def process_track(x: np.ndarray, fs: int, preset: str) -> np.ndarray:
     return soft_clip(y, knee=0.95)
 
 
-def selftest(path: Path, preset: str = "neighbor_wall", seconds: float = 6.0) -> int:
+def selftest(path: Path, preset: str = "club_toilet", seconds: float = 6.0) -> int:
     x, fs = load_audio(path)
     n = min(len(x), int(seconds * fs))
     y = process_track(x[:n], fs, preset)

@@ -44,7 +44,7 @@ void PrintSessions() {
 int RunCli(int argc, wchar_t** argv) {
     DWORD pid = 0;
     std::wstring name;
-    int preset = 3;
+    int preset = 4;
     float level = 0.0f;
     double seconds = 0.0;
 

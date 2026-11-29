@@ -11,11 +11,11 @@ import sys
 from pathlib import Path
 
 PRESET_IDS = {
-    "bathroom": 0,
+    "club_toilet": 4,
+    "neighbor_wall": 3,
     "kitchen": 1,
     "hallway": 2,
-    "neighbor_wall": 3,
-    "club_toilet": 4,
+    "bathroom": 0,
 }
 
 
@@ -58,7 +58,7 @@ _DLL = _load_dll()
 class NativeRoomDsp:
     """Потоковый DSP на базе C++ closet_dsp.dll."""
 
-    def __init__(self, preset: str = "neighbor_wall", fs: int = 44100, channels: int = 2) -> None:
+    def __init__(self, preset: str = "club_toilet", fs: int = 44100, channels: int = 2) -> None:
         self.fs = fs
         self.channels = max(1, int(channels))
         self.preset = preset

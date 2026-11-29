@@ -48,20 +48,6 @@ jobs:
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force "dist_onefile" | Out-Null
           Copy-Item "native/closet_native.exe" "dist_onefile/ClosetMusic.exe" -Force
-          $ver = (Select-String -Path app/version.py -Pattern '__version__ = "([^"]+)"').Matches[0].Groups[1].Value
-          # 0.3.9's Python updater rejects assets below 5 MiB. Pad only the
-          # first native release so existing users can cross over; later
-          # native updates use the native updater and stay ~0.5 MiB.
-          if ($ver -like "0.4.*") {
-            $padded = 5.5 * 1024 * 1024
-            $path = (Resolve-Path "dist_onefile/ClosetMusic.exe").Path
-            if ((Get-Item $path).Length -lt $padded) {
-              $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite)
-              $fs.SetLength([int64]$padded)
-              $fs.Close()
-              Write-Host "legacy updater bridge: padded 0.4.0 exe to 5.5 MiB"
-            }
-          }
           $hash = (Get-FileHash "dist_onefile/ClosetMusic.exe" -Algorithm SHA256).Hash.ToLower()
           "$hash  ClosetMusic.exe" | Out-File -Encoding ascii "dist_onefile/ClosetMusic.exe.sha256"
           Write-Host "sha256: $hash"

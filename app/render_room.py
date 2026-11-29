@@ -77,7 +77,7 @@ PRESETS: dict[str, dict] = {
     ),
 }
 
-DEFAULT_PRESET = "neighbor_wall"
+DEFAULT_PRESET = "club_toilet"
 
 
 # --------------------------------------------------------------------------

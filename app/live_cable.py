@@ -81,7 +81,7 @@ def pick_output_device(exclude: str) -> int | None:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Слушать звук из виртуального кабеля «из-за стены».")
     ap.add_argument("--cable", default="CABLE", help="подстрока имени устройства (по умолчанию CABLE)")
-    ap.add_argument("--preset", default="neighbor_wall", choices=list(PRESETS))
+    ap.add_argument("--preset", default="club_toilet", choices=list(PRESETS))
     ap.add_argument("--level", type=float, default=0.0,
                     help="насколько тише кабеля, дБ (0 = ровно как есть)")
     ap.add_argument("--device", help="устройство вывода (индекс или имя)")

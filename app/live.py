@@ -112,7 +112,7 @@ def main() -> int:
     p = argparse.ArgumentParser(description="Слушать музыку приложения «из-за стены».")
     p.add_argument("--process", "-P", help="подстрока имени процесса, напр. YandexMusic")
     p.add_argument("--pid", type=int, help="PID процесса")
-    p.add_argument("--preset", default="neighbor_wall", choices=list(PRESETS))
+    p.add_argument("--preset", default="club_toilet", choices=list(PRESETS))
     p.add_argument("--volume", type=float, default=0.01,
                    help="громкость сессии источника, пока играем (по умолчанию 0.01)")
     p.add_argument("--duck", action="store_true",

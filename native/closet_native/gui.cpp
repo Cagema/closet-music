@@ -84,7 +84,7 @@ struct AppState {
     Gfx gfx;
     std::vector<AudioSession> sessions;
     int selected = -1;
-    int preset = 3;
+    int preset = 4;
     int level = 6;
     bool dropdown = false;
     bool dragging = false;
@@ -223,11 +223,11 @@ struct PresetInfo {
 };
 
 const PresetInfo kPresets[] = {
+    {4, L"Клуб", L"кафель и жесть"},
     {3, L"Сосед за стеной", L"максимальная изоляция"},
     {1, L"Кухня", L"ближе к залу"},
     {2, L"Коридор", L"дверь приоткрыта"},
     {0, L"Туалет", L"кафель, дверь закрыта"},
-    {4, L"Клуб", L"кафель и жесть"},
 };
 
 int PresetRow(int id) {

@@ -280,7 +280,7 @@ def main() -> int:
 
             ttk.Label(root, text="Помещение:").grid(row=4, column=0, sticky="w", padx=16)
             self.live_preset_var = tk.StringVar(
-                value="neighbor_wall — " + PRESET_LABELS["neighbor_wall"][0])
+                value="club_toilet — " + PRESET_LABELS["club_toilet"][0])
             live_preset_box = ttk.Combobox(
                 root, textvariable=self.live_preset_var, state="readonly", width=44,
                 values=[f"{k} — {PRESET_LABELS[k][0]}" for k in PRESET_IDS])
