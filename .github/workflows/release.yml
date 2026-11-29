@@ -52,7 +52,7 @@ jobs:
           # 0.3.9's Python updater rejects assets below 5 MiB. Pad only the
           # first native release so existing users can cross over; later
           # native updates use the native updater and stay ~0.5 MiB.
-          if ($ver -eq "0.4.0") {
+          if ($ver -like "0.4.*") {
             $padded = 5.5 * 1024 * 1024
             $path = (Resolve-Path "dist_onefile/ClosetMusic.exe").Path
             if ((Get-Item $path).Length -lt $padded) {
