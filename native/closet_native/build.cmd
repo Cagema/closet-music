@@ -32,7 +32,7 @@ cl /nologo /utf-8 /std:c++17 /EHsc /O2 /MT /DUNICODE /D_UNICODE ^
   /Fe:"%~dp0..\closet_native.exe" ^
   /link ole32.lib oleaut32.lib uuid.lib mmdevapi.lib avrt.lib propsys.lib ^
   winhttp.lib bcrypt.lib ^
-  comctl32.lib gdi32.lib user32.lib shell32.lib advapi32.lib /SUBSYSTEM:WINDOWS
+  d2d1.lib dwrite.lib dwmapi.lib gdi32.lib user32.lib shell32.lib advapi32.lib /SUBSYSTEM:WINDOWS
 if errorlevel 1 exit /b 1
 
 del /q "%~dp0*.obj" "%~dp0resource.res" 2>nul
