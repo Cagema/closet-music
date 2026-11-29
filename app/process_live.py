@@ -13,13 +13,16 @@
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import queue
+import signal
 import subprocess
 import sys
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import comtypes
 import numpy as np
@@ -37,6 +40,51 @@ DUCK_VOL = 0.005  # -46 дБ: оригинал полностью неслыши
 _SILENT_HINTS = ("hdmi", "displayport", "nvidia", "amd high definition", "spdif", "digital", "s/pdif")
 _PLAYER_HINTS = ("yandex", "яндекс", "spotify", "vk", "music", "chrome", "msedge", "firefox", "opera", "brave", "foobar", "aimp", "vlc")
 _ACTIVE_ENGINE: ProcessLiveEngine | None = None
+_STATE_FILE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ClosetMusic" / "ducked_state.json"
+
+
+def _save_duck_state(process_name: str, restore_volume: float) -> None:
+    try:
+        _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _STATE_FILE.write_text(
+            json.dumps({"process_name": process_name, "restore_volume": restore_volume}),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _clear_duck_state() -> None:
+    try:
+        if _STATE_FILE.exists():
+            _STATE_FILE.unlink()
+    except OSError:
+        pass
+
+
+def recover_ducked_volume() -> bool:
+    """Если прошлый запуск завершился аварийно/при перезагрузке ПК, восстанавливает громкость плеера."""
+    if _ACTIVE_ENGINE is not None and _ACTIVE_ENGINE.running:
+        return False
+    if not _STATE_FILE.exists():
+        return False
+    try:
+        data = json.loads(_STATE_FILE.read_text(encoding="utf-8"))
+        proc_name = str(data.get("process_name") or "")
+        vol = float(data.get("restore_volume") or 1.0)
+        if not proc_name:
+            _clear_duck_state()
+            return False
+        sessions = _find_matching_sessions(0, proc_name)
+        if not sessions:
+            return False
+        for s in sessions:
+            if float(s.SimpleAudioVolume.GetMasterVolume()) <= 0.02:
+                _set_session_volume(s, vol if vol > 0.02 else 1.0)
+        _clear_duck_state()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 @dataclass
@@ -58,6 +106,7 @@ class RenderEndpoint:
 def list_audio_sessions() -> list[AudioSessionInfo]:
     """Возвращает список активных аудиосессий Windows (без самого ClosetMusic)."""
     comtypes.CoInitialize()
+    recover_ducked_volume()
     self_pid = os.getpid()
     out: list[AudioSessionInfo] = []
     seen: set[int] = set()
@@ -184,12 +233,17 @@ def _pick_speakers_output() -> int | None:
     return cands[0]
 
 
-def _cleanup_on_exit() -> None:
+def _cleanup_on_exit(*_args) -> None:
     if _ACTIVE_ENGINE is not None:
         _ACTIVE_ENGINE.stop()
 
 
 atexit.register(_cleanup_on_exit)
+for _sig in (signal.SIGTERM, signal.SIGINT):
+    try:
+        signal.signal(_sig, _cleanup_on_exit)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 class ProcessLiveEngine:
@@ -248,6 +302,7 @@ class ProcessLiveEngine:
         max_vol = max(vols) if vols else 1.0
         self._restore_volume = max_vol if max_vol > 0.02 else 1.0
         self._comp_db = -20.0 * float(np.log10(DUCK_VOL))
+        _save_duck_state(process_name, self._restore_volume)
         for s in sessions:
             _set_session_volume(s, DUCK_VOL)
         self.isolation_mode = "оригинал приглушён (−46 дБ)"
@@ -401,6 +456,7 @@ class ProcessLiveEngine:
             except Exception:  # noqa: BLE001
                 pass
             self._restore_volume = None
+        _clear_duck_state()
 
         with self._lock:
             if self.dsp is not None:

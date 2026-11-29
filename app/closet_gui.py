@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from live_dsp import StreamRoom  # noqa: E402
 from loudness import gain_to_match  # noqa: E402
-from process_live import ProcessLiveEngine, list_audio_sessions  # noqa: E402
+from process_live import ProcessLiveEngine, list_audio_sessions, recover_ducked_volume  # noqa: E402
 from render_room import PRESETS, load_audio, render, soft_clip  # noqa: E402
 from updater import (apply_update, can_self_update, cleanup_old, download_update,  # noqa: E402
                      latest_release)
@@ -344,8 +344,48 @@ def main() -> int:
             self.upd_lbl.bind("<Button-1>", self._open_update)
 
             self.protocol("WM_DELETE_WINDOW", self._on_close)
+            self._install_shutdown_hook()
+            recover_ducked_volume()
             threading.Thread(target=self._check_updates, daemon=True).start()
             self.after(250, self._poll_update_ui)
+
+        def _install_shutdown_hook(self) -> None:
+            """Восстанавливает громкость при завершении сеанса/перезагрузке Windows (WM_ENDSESSION)."""
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                self.update_idletasks()
+                hwnd = int(self.wm_frame(), 16)
+                GWLP_WNDPROC = -4
+                WM_QUERYENDSESSION = 0x0011
+                WM_ENDSESSION = 0x0016
+
+                WNDPROC = ctypes.WINFUNCTYPE(
+                    ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+                )
+                user32 = ctypes.windll.user32
+                user32.CallWindowProcW.argtypes = [
+                    ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+                ]
+                user32.CallWindowProcW.restype = ctypes.c_ssize_t
+                user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+                user32.SetWindowLongPtrW.restype = ctypes.c_void_p
+
+                old_proc = None
+
+                def wnd_proc(h, msg, wp, lp):
+                    if msg in (WM_QUERYENDSESSION, WM_ENDSESSION):
+                        self.proc_live.stop()
+                        self.live.stop()
+                    return user32.CallWindowProcW(old_proc, h, msg, wp, lp)
+
+                self._wnd_proc_ref = WNDPROC(wnd_proc)
+                old_proc = user32.SetWindowLongPtrW(
+                    hwnd, GWLP_WNDPROC, ctypes.cast(self._wnd_proc_ref, ctypes.c_void_p)
+                )
+            except Exception:  # noqa: BLE001
+                pass
 
         # ------------------------------------------------------------------
         def _check_updates(self) -> None:
