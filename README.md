@@ -11,6 +11,10 @@
 в котором ты находишься, и схлопывание стереокартинки.
 
 <p align="center">
+  <img src="docs/native_ui.png" alt="Closet Music — нативный интерфейс" width="820">
+</p>
+
+<p align="center">
   <img src="docs/spectrum.png" alt="Спектр до и после" width="820">
 </p>
 
