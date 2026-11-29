@@ -67,6 +67,12 @@ int RunCli(int argc, wchar_t** argv) {
             fflush(stdout);
             return 0;
         }
+        if (arg == L"--apply-update" && i + 1 < argc) {
+            std::wstring error;
+            const bool ok = ApplyUpdate(argv[++i], error);
+            wprintf(L"apply=%d error=%s\n", ok ? 1 : 0, error.c_str());
+            return ok ? 0 : 1;
+        }
         if (arg == L"--pid" && i + 1 < argc) pid = static_cast<DWORD>(_wtoi(argv[++i]));
         else if (arg == L"--name" && i + 1 < argc) name = argv[++i];
         else if (arg == L"--preset" && i + 1 < argc) preset = PresetId(argv[++i]);
@@ -128,6 +134,7 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
     RecoverDuckedVolume();
+    CleanupOldVersion();
     int result = RunCli(argc, argv);
     CoUninitialize();
     return result;

@@ -26,7 +26,10 @@ constexpr wchar_t kClassName[] = L"ClosetMusicNativeWindow";
 constexpr UINT WM_APP_UPDATE_READY = WM_APP + 1;
 constexpr UINT WM_APP_UPDATE_ERROR = WM_APP + 3;
 constexpr UINT WM_APP_UPDATE_DONE = WM_APP + 4;
+constexpr UINT WM_APP_UPDATE_NONE = WM_APP + 5;
 constexpr UINT_PTR TIMER_UI = 1;
+constexpr UINT_PTR TIMER_UPDATE = 2;
+constexpr UINT_PTR TIMER_CLEANUP = 3;
 
 constexpr int kWindowW = 1040;
 constexpr int kWindowH = 680;
@@ -189,6 +192,7 @@ struct AppState {
     bool dragging = false;
     bool updating = false;
     bool update_ready = false;
+    bool checking = false;
     UpdateInfo update_info;
     int hover = 0;
     std::wstring output_name;
@@ -415,9 +419,10 @@ void DrawSidebar(AppState& app, const Layout& l) {
     SelectObject(dc, old);
 
     Text(dc, L"0.5% оригинала · DSP", app.gfx.tiny, {kPad, 468, kPad + kSideW, 486}, kDim);
-    std::wstring version = L"v";
-    version += kAppVersion;
-    Text(dc, version, app.gfx.tiny, {kPad, 650, kPad + 100, 668}, kDim);
+    std::wstring version = app.checking ? L"проверяю…" : (L"v" + std::wstring(kAppVersion));
+    if (!app.checking && !app.update_ready && !app.updating) version += L" · проверить";
+    Text(dc, version, app.gfx.tiny, {kPad, 648, kPad + 180, 668},
+         app.hover == 40 ? kInk : kDim);
 }
 
 void DrawWall(AppState& app, const Layout& l) {
@@ -577,6 +582,10 @@ int HitTest(AppState& app, int x, int y) {
         if (InRect(x, y, l.presets[i])) return 10 + i;
     }
     if (InRect(x, y, l.slider)) return 30;
+    if (!app.update_ready && !app.updating &&
+        InRect(x, y, {kPad, 648, kPad + 180, 668})) {
+        return 40;
+    }
     return 0;
 }
 
@@ -657,6 +666,24 @@ void StartUpdate(AppState& app) {
     }).detach();
 }
 
+void BeginUpdateCheck(HWND hwnd, AppState& app) {
+    if (app.checking || app.updating || app.update_ready) return;
+    app.checking = true;
+    InvalidateRect(hwnd, nullptr, FALSE);
+    std::thread([hwnd] {
+        UpdateInfo info = CheckForUpdate(kAppVersion);
+        if (info.available) {
+            auto* copy = new UpdateInfo(info);
+            if (!PostMessageW(hwnd, WM_APP_UPDATE_READY, 0,
+                              reinterpret_cast<LPARAM>(copy))) {
+                delete copy;
+            }
+        } else {
+            PostMessageW(hwnd, WM_APP_UPDATE_NONE, 0, 0);
+        }
+    }).detach();
+}
+
 void Paint(AppState& app) {
     Gfx& g = app.gfx;
     if (!g.dc) return;
@@ -704,17 +731,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             RefreshSources(*created);
             if (!created->gfx.Create(hwnd)) return -1;
             SetTimer(hwnd, TIMER_UI, 500, nullptr);
-
-            std::thread([hwnd] {
-                UpdateInfo info = CheckForUpdate(kAppVersion);
-                if (info.available) {
-                    auto* copy = new UpdateInfo(info);
-                    if (!PostMessageW(hwnd, WM_APP_UPDATE_READY, 0,
-                                      reinterpret_cast<LPARAM>(copy))) {
-                        delete copy;
-                    }
-                }
-            }).detach();
+            SetTimer(hwnd, TIMER_UPDATE, 30 * 60 * 1000, nullptr);
+            SetTimer(hwnd, TIMER_CLEANUP, 5000, nullptr);
+            BeginUpdateCheck(hwnd, *created);
             return 0;
         }
         case WM_PAINT: {
@@ -786,6 +805,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
                 app->dragging = true;
                 UpdateLevel(*app, x);
                 InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (hit == 40) {
+                BeginUpdateCheck(hwnd, *app);
             } else if (hit == 20) {
                 StartUpdate(*app);
             }
@@ -809,14 +830,27 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         case WM_TIMER: {
             if (app && wparam == TIMER_UI && app->engine.running()) {
                 InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (app && wparam == TIMER_UPDATE) {
+                BeginUpdateCheck(hwnd, *app);
+            } else if (wparam == TIMER_CLEANUP) {
+                KillTimer(hwnd, TIMER_CLEANUP);
+                CleanupOldVersion();
             }
             return 0;
         }
         case WM_APP_UPDATE_READY: {
             std::unique_ptr<UpdateInfo> info(reinterpret_cast<UpdateInfo*>(lparam));
             if (app && info) {
+                app->checking = false;
                 app->update_info = *info;
                 app->update_ready = true;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+        case WM_APP_UPDATE_NONE: {
+            if (app) {
+                app->checking = false;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
@@ -825,7 +859,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             std::unique_ptr<std::wstring> error(reinterpret_cast<std::wstring*>(lparam));
             if (app && error) {
                 std::wstring text = L"Не удалось обновить:\n\n" + *error;
+                text += L"\n\nСкачать вручную: https://github.com/Cagema/closet-music/releases/latest";
                 MessageBoxW(hwnd, text.c_str(), L"Closet Music", MB_OK | MB_ICONERROR);
+                app->checking = false;
                 app->updating = false;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
@@ -844,6 +880,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         }
         case WM_DESTROY: {
             KillTimer(hwnd, TIMER_UI);
+            KillTimer(hwnd, TIMER_UPDATE);
+            KillTimer(hwnd, TIMER_CLEANUP);
             if (app) app->gfx.Destroy();
             PostQuitMessage(0);
             return 0;

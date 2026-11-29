@@ -340,11 +340,30 @@ bool ApplyUpdate(const std::wstring& downloaded, std::wstring& error) {
         error = L"Не удалось определить путь к приложению";
         return false;
     }
-    const std::wstring old = exe + L".old";
-    DeleteFileW(old.c_str());
+    const std::wstring old = exe + L".old-" +
+                             std::to_wstring(GetCurrentProcessId()) + L"-" +
+                             std::to_wstring(GetTickCount64());
 
-    if (!MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        error = LastErrorText(L"Не удалось переименовать текущий exe");
+    bool renamed = false;
+    DWORD last_error = 0;
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        if (MoveFileExW(exe.c_str(), old.c_str(), 0)) {
+            renamed = true;
+            break;
+        }
+        last_error = GetLastError();
+        if (last_error != ERROR_ACCESS_DENIED && last_error != ERROR_SHARING_VIOLATION) {
+            break;
+        }
+        Sleep(100);
+    }
+    if (!renamed) {
+        wchar_t text[160];
+        swprintf_s(text, L"Не удалось переименовать текущий exe: 0x%08X", last_error);
+        error = text;
+        error += L"\n\nЗакрой все копии Closet Music. Если приложение установлено "
+                 L"в Program Files, запусти его от администратора или скачай новую "
+                 L"версию вручную.";
         return false;
     }
     if (!MoveFileExW(downloaded.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
@@ -369,7 +388,19 @@ bool ApplyUpdate(const std::wstring& downloaded, std::wstring& error) {
 void CleanupOldVersion() {
     const std::wstring exe = CurrentExePath();
     if (exe.empty()) return;
-    DeleteFileW((exe + L".old").c_str());
+
+    const std::filesystem::path path(exe);
+    const std::wstring pattern = (path.parent_path() / (path.filename().wstring() + L".old*")).wstring();
+    WIN32_FIND_DATAW data{};
+    HANDLE find = FindFirstFileW(pattern.c_str(), &data);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            const std::wstring candidate =
+                (path.parent_path() / data.cFileName).wstring();
+            DeleteFileW(candidate.c_str());
+        } while (FindNextFileW(find, &data));
+        FindClose(find);
+    }
     // Python 0.3.x updater used ClosetMusic.old.exe.
     if (exe.size() > 4) {
         DeleteFileW((exe.substr(0, exe.size() - 4) + L".old.exe").c_str());
