@@ -3,27 +3,21 @@
 closet_gui.py — окно «музыка из соседней комнаты» (режим реального времени).
 
     python closet_gui.py
-    python closet_gui.py --selftest track.mp3     (проверка без окна)
+    python closet_gui.py --selftest-live     (проверка живого тракта без окна)
 """
 from __future__ import annotations
 
 import os
-import queue
 import subprocess
 import sys
 import threading
 import webbrowser
 from pathlib import Path
 
-import numpy as np
-import soundfile as sf
-
 sys.path.insert(0, str(Path(__file__).parent))
 
-from live_dsp import StreamRoom  # noqa: E402
-from loudness import gain_to_match  # noqa: E402
+from native_dsp import PRESET_IDS, NativeRoomDsp  # noqa: E402
 from process_live import ProcessLiveEngine, list_audio_sessions, recover_ducked_volume  # noqa: E402
-from render_room import PRESETS, load_audio, render, soft_clip  # noqa: E402
 from updater import (apply_update, can_self_update, cleanup_old, download_update,  # noqa: E402
                      latest_release)
 from version import __version__  # noqa: E402
@@ -40,184 +34,7 @@ PRESET_LABELS = {
 
 
 # ----------------------------------------------------------------------
-# обработка файла
-# ----------------------------------------------------------------------
-def process_track(x: np.ndarray, fs: int, preset: str) -> np.ndarray:
-    y = render(x.copy(), fs, dict(PRESETS[preset]))
-    y = y * gain_to_match(x, y, fs)
-    return soft_clip(y, knee=0.95)
-
-
-def selftest(path: Path, preset: str = "neighbor_wall", seconds: float = 6.0) -> int:
-    from loudness import lufs
-
-    x, fs = load_audio(path)
-    n = min(len(x), int(seconds * fs))
-    y = process_track(x[:n], fs, preset)
-    lines = [
-        f"файл: {path.name}  {len(x) / fs:.1f} с, {fs} Гц",
-        f"оригинал: {lufs(x[:n].astype(float), fs):.1f} LUFS",
-        f"обработано: {lufs(y.astype(float), fs):.1f} LUFS, "
-        f"пик {20 * np.log10(max(np.max(np.abs(y)), 1e-9)):.1f} dBFS",
-        "selftest OK",
-    ]
-    print("\n".join(lines))
-    try:
-        Path("selftest_report.txt").write_text("\n".join(lines), encoding="utf-8-sig")
-    except OSError:
-        pass
-    return 0
-
-
-# ----------------------------------------------------------------------
-# живой тракт из кабеля
-# ----------------------------------------------------------------------
-class LiveEngine:
-    """Читает звук из loopback-устройства (кабель) и играет обработанный."""
-
-    def __init__(self) -> None:
-        self.running = False
-        self.error = ""
-        self.room: StreamRoom | None = None
-        self.fs = 48000
-        self.source_name = ""
-        self.output_name = ""
-        self._q: queue.Queue = queue.Queue(maxsize=24)
-        self._pa = None
-        self._in = None
-        self._out = None
-        self._last_lufs = -70.0
-        self._quiet_blocks = 0
-
-    # ------------------------------------------------------------------
-    @staticmethod
-    def loopback_devices() -> list[str]:
-        import pyaudiowpatch as pyaudio
-
-        p = pyaudio.PyAudio()
-        try:
-            return [d["name"] for d in p.get_loopback_device_info_generator()]
-        finally:
-            p.terminate()
-
-    @staticmethod
-    def pick_output_device(exclude: str) -> int | None:
-        import sounddevice as sd
-
-        devs = sd.query_devices()
-        cands = [i for i, d in enumerate(devs)
-                 if d["max_output_channels"] > 0 and exclude.lower() not in d["name"].lower()]
-        if not cands:
-            return None
-        default_out = sd.default.device[1]
-        if default_out in cands:
-            return default_out
-        for i in cands:
-            n = devs[i]["name"].lower()
-            if "realtek" in n or "динамики" in n or "speakers" in n:
-                return i
-        return cands[0]
-
-    # ------------------------------------------------------------------
-    def start(self, device_substr: str, preset: str, level_db: float) -> bool:
-        import pyaudiowpatch as pyaudio
-        import sounddevice as sd
-
-        self.stop()
-        self.error = ""
-        try:
-            self._pa = pyaudio.PyAudio()
-            devs = [d for d in self._pa.get_loopback_device_info_generator()
-                    if device_substr.lower() in d["name"].lower()]
-            if not devs:
-                self.error = f"не нашёл устройство «{device_substr}»"
-                return False
-            dev = devs[0]
-            self.source_name = dev["name"]
-            self.fs = int(dev["defaultSampleRate"])
-            ch = min(2, int(dev["maxInputChannels"]))
-
-            self.room = StreamRoom(dict(PRESETS[preset]), self.fs)
-            self.room.post_gain = 10.0 ** (level_db / 20.0)
-
-            out_dev = self.pick_output_device(device_substr)
-            if out_dev is None:
-                self.error = "не нашёл колонок для вывода"
-                return False
-            self.output_name = sd.query_devices(out_dev)["name"]
-
-            def in_cb(in_data, frames, time_info, status):  # noqa: ANN001
-                data = np.frombuffer(in_data, dtype=np.float32).reshape(-1, ch)
-                if ch == 1:
-                    data = np.repeat(data, 2, axis=1)
-                data = data.astype(np.float64)
-                if self._q.full():
-                    try:
-                        self._q.get_nowait()
-                    except queue.Empty:
-                        pass
-                self._q.put(data)
-                return None, pyaudio.paContinue
-
-            self._in = self._pa.open(
-                format=pyaudio.paFloat32, channels=ch, rate=self.fs, input=True,
-                input_device_index=dev["index"], frames_per_buffer=1024,
-                stream_callback=in_cb)
-
-            def out_cb(outdata, frames, time_info, status):  # noqa: ANN001
-                try:
-                    data = self._q.get_nowait()
-                except queue.Empty:
-                    outdata[:] = 0
-                    return
-                if len(data) < frames:
-                    data = np.pad(data, ((0, frames - len(data)), (0, 0)))
-                y = self.room.process(data[:frames])
-                outdata[:] = y.astype(np.float32)
-                self._last_lufs = self.room.last_src_lufs
-
-            self._out = sd.OutputStream(samplerate=self.fs, channels=2, dtype="float32",
-                                        blocksize=1024, device=out_dev, callback=out_cb,
-                                        latency="high")
-            self._out.start()
-            self.running = True
-            return True
-        except Exception as exc:  # noqa: BLE001
-            self.error = str(exc)
-            self.stop()
-            return False
-
-    def stop(self) -> None:
-        self.running = False
-        try:
-            if self._out is not None:
-                self._out.stop()
-                self._out.close()
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            if self._in is not None:
-                self._in.stop_stream()
-                self._in.close()
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            if self._pa is not None:
-                self._pa.terminate()
-        except Exception:  # noqa: BLE001
-            pass
-        self._out = self._in = self._pa = None
-        while not self._q.empty():
-            try:
-                self._q.get_nowait()
-            except queue.Empty:
-                break
-
-    @property
-    def source_lufs(self) -> float:
-        return self._last_lufs
-
-
+# живой тракт
 # ----------------------------------------------------------------------
 def _spawn_updated() -> None:
     """Запускает обновлённый exe полностью независимо от текущего процесса PyInstaller."""
@@ -272,25 +89,11 @@ def main() -> int:
         return self_update(no_restart="--no-restart" in sys.argv)
     if "--updated" in sys.argv:
         cleanup_old()
-
-    if len(sys.argv) > 2 and sys.argv[1] == "--selftest":
-        return selftest(Path(sys.argv[2]))
-    if len(sys.argv) > 1 and sys.argv[1] == "--selftest-live":
-        import time
-
-        eng = LiveEngine()
-        ok = eng.start("CABLE", "neighbor_wall", 0.0)
-        line = f"start={ok} err={eng.error} src={eng.source_name} out={eng.output_name}"
-        if ok:
-            time.sleep(3.5)
-            line += f" lufs={eng.source_lufs:.1f}"
-            eng.stop()
-        print(line)
-        try:
-            Path("selftest_live.txt").write_text(line, encoding="utf-8-sig")
-        except OSError:
-            pass
-        return 0 if ok else 1
+    if len(sys.argv) > 1 and sys.argv[1] == "--list-sessions":
+        for s in list_audio_sessions():
+            print(f"{s.pid:7d}  {s.name:32s} {s.volume:5.2f}  "
+                  f"{'mute' if s.muted else '':4s} peak={s.peak:.4f}")
+        return 0
 
     import tkinter as tk
     from tkinter import messagebox, ttk
@@ -303,7 +106,6 @@ def main() -> int:
             self.minsize(680, 450)
             self.configure(bg="#1e1e24")
 
-            self.live = LiveEngine()
             self.proc_live = ProcessLiveEngine()
             self._sessions: list = []
 
@@ -377,7 +179,6 @@ def main() -> int:
                 def wnd_proc(h, msg, wp, lp):
                     if msg in (WM_QUERYENDSESSION, WM_ENDSESSION):
                         self.proc_live.stop()
-                        self.live.stop()
                     return user32.CallWindowProcW(old_proc, h, msg, wp, lp)
 
                 self._wnd_proc_ref = WNDPROC(wnd_proc)
@@ -462,20 +263,12 @@ def main() -> int:
                       foreground="#ffffff").grid(row=0, column=0, columnspan=4, sticky="w",
                                                  padx=16, pady=(14, 4))
 
-            ttk.Label(root, text="Режим:").grid(row=1, column=0, sticky="w", padx=16, pady=4)
-            self.live_mode_var = tk.StringVar(value="process")
-            mode_frame = ttk.Frame(root)
-            mode_frame.grid(row=1, column=1, columnspan=3, sticky="w", padx=8, pady=4)
-            ttk.Radiobutton(mode_frame, text="Без драйвера (приложение)",
-                            variable=self.live_mode_var, value="process",
-                            command=self._on_live_mode).pack(side="left", padx=(0, 12))
-            ttk.Radiobutton(mode_frame, text="Виртуальный кабель (VB-Cable)",
-                            variable=self.live_mode_var, value="cable",
-                            command=self._on_live_mode).pack(side="left")
-
-            self.live_desc = ttk.Label(root, text="", style="Hint.TLabel", justify="left",
-                                       wraplength=700)
-            self.live_desc.grid(row=2, column=0, columnspan=4, sticky="w", padx=16, pady=(2, 8))
+            self.live_desc = ttk.Label(
+                root,
+                text="Перехват звука выбранного приложения через WASAPI Process Loopback. "
+                     "Оригинал приглушается до 0.5% (−46 дБ). Включи музыку в плеере и нажми ↻.",
+                style="Hint.TLabel", justify="left", wraplength=700)
+            self.live_desc.grid(row=1, column=0, columnspan=4, sticky="w", padx=16, pady=(2, 8))
 
             self.src_lbl = ttk.Label(root, text="Приложение:")
             self.src_lbl.grid(row=3, column=0, sticky="w", padx=16)
@@ -490,7 +283,7 @@ def main() -> int:
                 value="neighbor_wall — " + PRESET_LABELS["neighbor_wall"][0])
             live_preset_box = ttk.Combobox(
                 root, textvariable=self.live_preset_var, state="readonly", width=44,
-                values=[f"{k} — {PRESET_LABELS[k][0]}" for k in PRESETS])
+                values=[f"{k} — {PRESET_LABELS[k][0]}" for k in PRESET_IDS])
             live_preset_box.grid(row=4, column=1, columnspan=3, sticky="w", padx=(8, 16), pady=6)
             live_preset_box.bind("<<ComboboxSelected>>", self._on_live_params_changed)
 
@@ -517,113 +310,66 @@ def main() -> int:
                                        wraplength=700)
             self.live_hint.grid(row=8, column=0, columnspan=4, sticky="w", padx=16, pady=(8, 0))
 
-            self._on_live_mode()
-            self.after(500, self._poll_live)
-
-        def _on_live_mode(self) -> None:
-            if self.proc_live.running or self.live.running:
-                self.proc_live.stop()
-                self.live.stop()
-                self.live_btn.configure(text="▶ Включить")
-                self.live_status.configure(text="выключено")
-            if self.live_mode_var.get() == "process":
-                self.src_lbl.configure(text="Приложение:")
-                self.live_desc.configure(
-                    text="Перехват звука выбранного приложения через WASAPI Process Loopback "
-                         "без установки драйверов. Включи музыку в плеере и нажми ↻."
-                )
-            else:
-                self.src_lbl.configure(text="Источник:")
-                self.live_desc.configure(
-                    text="Источник — звук из виртуального кабеля (VB-Cable). "
-                         "Направь плеер в «CABLE Input» через Микшер громкости Windows."
-                )
             self._refresh_live_sources()
+            self.after(500, self._poll_live)
 
         def _refresh_live_sources(self) -> None:
             self.live_hint.configure(text="")
             self.src_box["values"] = []
             self.src_var.set("")
-            if self.live_mode_var.get() == "process":
-                try:
-                    sessions = list_audio_sessions()
-                    self._sessions = sessions
-                    vals = [
-                        f"{'▶ ' if s.peak > 0.001 else ''}{s.name} (pid {s.pid})"
-                        for s in sessions
-                    ]
-                    cur_pid = None
-                    cur = self.src_var.get()
-                    if "(pid " in cur:
-                        try:
-                            cur_pid = int(cur.rsplit("(pid ", 1)[1].rstrip(")"))
-                        except ValueError:
-                            cur_pid = None
-                    self.src_box["values"] = vals
-                    if vals:
-                        matched = next((v for s, v in zip(sessions, vals) if s.pid == cur_pid), None)
-                        self.src_var.set(matched or vals[0])
-                    else:
-                        self.src_var.set("")
-                        self.live_hint.configure(
-                            text="Активных аудиосессий не найдено. Запусти музыку в плеере и нажми ↻.")
-                except Exception as exc:  # noqa: BLE001
-                    self.live_hint.configure(text=f"Не удалось получить список процессов: {exc}")
-            else:
-                try:
-                    names = LiveEngine.loopback_devices()
-                    self.src_box["values"] = names
-                    picked = False
-                    for n in names:
-                        if "cable" in n.lower():
-                            self.src_var.set(n)
-                            picked = True
-                            break
-                    if not picked and names:
-                        self.src_var.set(names[0])
-                except Exception:  # noqa: BLE001
-                    self.live_hint.configure(text="Не удалось получить список устройств.")
+            try:
+                sessions = list_audio_sessions()
+                self._sessions = sessions
+                vals = [
+                    f"{'▶ ' if s.peak > 0.001 else ''}{s.name} (pid {s.pid})"
+                    for s in sessions
+                ]
+                cur_pid = None
+                cur = self.src_var.get()
+                if "(pid " in cur:
+                    try:
+                        cur_pid = int(cur.rsplit("(pid ", 1)[1].rstrip(")"))
+                    except ValueError:
+                        cur_pid = None
+                self.src_box["values"] = vals
+                if vals:
+                    matched = next((v for s, v in zip(sessions, vals) if s.pid == cur_pid), None)
+                    self.src_var.set(matched or vals[0])
+                else:
+                    self.src_var.set("")
+                    self.live_hint.configure(
+                        text="Активных аудиосессий не найдено. Запусти музыку в плеере и нажми ↻.")
+            except Exception as exc:  # noqa: BLE001
+                self.live_hint.configure(text=f"Не удалось получить список процессов: {exc}")
 
         def _on_live_params_changed(self, _evt=None) -> None:
             preset = self.live_preset_var.get().split(" — ")[0]
             if self.proc_live.running:
                 self.proc_live.update_params(preset, self.live_level.get())
-            elif self.live.running and self.live.room is not None:
-                self.live.room.post_gain = 10.0 ** (self.live_level.get() / 20.0)
 
         def toggle_live(self) -> None:
-            if self.proc_live.running or self.live.running:
+            if self.proc_live.running:
                 self.proc_live.stop()
-                self.live.stop()
                 self.live_btn.configure(text="▶ Включить")
                 self.live_status.configure(text="выключено")
                 self.live_hint.configure(text="")
                 return
 
             preset = self.live_preset_var.get().split(" — ")[0]
-            if self.live_mode_var.get() == "process":
-                sel = self.src_var.get()
-                idx = list(self.src_box["values"]).index(sel) if sel in self.src_box["values"] else -1
-                if idx < 0 or idx >= len(self._sessions):
-                    messagebox.showinfo(APP_TITLE, "Выбери приложение (если его нет — включи музыку и нажми ↻).")
-                    return
-                sess = self._sessions[idx]
-                ok = self.proc_live.start(sess.pid, sess.name, preset, self.live_level.get())
-                if not ok:
-                    messagebox.showerror(APP_TITLE, f"Не удалось включить:\n{self.proc_live.error}")
-                    return
-                self.live_btn.configure(text="■ Выключить")
-                self.live_status.configure(
-                    text=f"{self.proc_live.process_name} → «{self.proc_live.output_name}» "
-                         f"({self.proc_live.isolation_mode})")
-            else:
-                ok = self.live.start(self.src_var.get(), preset, self.live_level.get())
-                if not ok:
-                    messagebox.showerror(APP_TITLE, f"Не удалось включить:\n{self.live.error}")
-                    return
-                self.live_btn.configure(text="■ Выключить")
-                self.live_status.configure(
-                    text=f"играю из «{self.live.source_name}» → «{self.live.output_name}»")
+            sel = self.src_var.get()
+            idx = list(self.src_box["values"]).index(sel) if sel in self.src_box["values"] else -1
+            if idx < 0 or idx >= len(self._sessions):
+                messagebox.showinfo(APP_TITLE, "Выбери приложение (если его нет — включи музыку и нажми ↻).")
+                return
+            sess = self._sessions[idx]
+            ok = self.proc_live.start(sess.pid, sess.name, preset, self.live_level.get())
+            if not ok:
+                messagebox.showerror(APP_TITLE, f"Не удалось включить:\n{self.proc_live.error}")
+                return
+            self.live_btn.configure(text="■ Выключить")
+            self.live_status.configure(
+                text=f"{self.proc_live.process_name} → «{self.proc_live.output_name}» "
+                     f"({self.proc_live.isolation_mode})")
 
         def _poll_live(self) -> None:
             if self.proc_live.running:
@@ -637,26 +383,10 @@ def main() -> int:
                 self.live_btn.configure(text="▶ Включить")
                 self.live_status.configure(text="остановлено (ошибка перехвата)")
                 self.live_hint.configure(text=err)
-            elif self.live.running:
-                lufs = self.live.source_lufs
-                self.live_status.configure(
-                    text=f"играю из «{self.live.source_name}» → «{self.live.output_name}»   "
-                         f"источник {lufs:5.1f} LUFS")
-                if lufs < -60:
-                    self.live_hint.configure(
-                        text="В кабеле тишина. Проверь, что музыка играет и её вывод "
-                             "переключён на «CABLE Input» (Микшер громкости Windows).")
-                else:
-                    self.live_hint.configure(text="")
-            elif self.live_mode_var.get() == "process":
-                self._tick = getattr(self, "_tick", 0) + 1
-                if self._tick % 4 == 0:
-                    self._refresh_live_sources()
             self.after(500, self._poll_live)
 
         def _on_close(self) -> None:
             self.proc_live.stop()
-            self.live.stop()
             self.destroy()
 
     App().mainloop()

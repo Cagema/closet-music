@@ -189,7 +189,7 @@ def download_update(rel: dict, progress=None) -> Path:
     tmp = Path(tempfile.mkdtemp(prefix="closet_update_")) / EXE_ASSET
     download(url, tmp, progress=progress)
 
-    if tmp.stat().st_size < 5 * 1024 * 1024:
+    if tmp.stat().st_size < 300 * 1024:
         raise RuntimeError("скачанный файл подозрительно мал")
 
     want = expected_sha(rel["sha_url"]) if rel.get("sha_url") else None

@@ -2,18 +2,19 @@
 
 Работает без установки VB-Cable:
   1. Захватывает звук выбранного процесса через native/capture.exe (WASAPI Process Loopback).
-  2. Убирает «двойной звук» оригинала одним из двух способов:
-     - route: перенаправляет процесс на свободный неиспользуемый штатный выход
-       (HDMI/DisplayPort/S/PDIF) через native/route.exe — громкость плеера не трогается;
-     - duck: если свободного выхода нет, приглушает громкость сессии до 1% и
-       компенсирует +40 дБ перед DSP, а при остановке возвращает исходную громкость.
+  2. Убирает «двойной звук» оригинала, приглушая громкость сессии до 0.5%
+     и компенсируя +46 дБ перед DSP. При остановке исходная громкость возвращается.
   3. Обрабатывает поток через NativeRoomDsp (native/closet_dsp.dll) и выводит в
-     основные динамики/наушники.
+     основные динамики/наушники через PortAudio (pyaudiowpatch).
+
+Весь горячий путь — сырые float32-блоки и нативный C++; NumPy/SciPy в рантайме
+не используются.
 """
 from __future__ import annotations
 
 import atexit
 import json
+import math
 import os
 import queue
 import signal
@@ -25,8 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import comtypes
-import numpy as np
-import sounddevice as sd
+import pyaudiowpatch as pyaudio
 from pycaw.constants import EDataFlow, ERole
 from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
 
@@ -34,8 +34,10 @@ from native_dsp import NativeRoomDsp, find_native_path
 
 FS = 44100
 CHANNELS = 2
-BLOCK = 1024  # ~23 мс
-DUCK_VOL = 0.005  # -46 дБ: оригинал полностью неслышим, 32-bit float в capture.exe сохраняет разрядность
+# 4096 кадров ≈ 93 мс. Крупный блок в 4 раза дешевле по FFT, чем 1024,
+# и для музыки «из-за стены» задержка незаметна.
+BLOCK = 4096
+DUCK_VOL = 0.005  # -46 дБ: оригинал полностью неслышим, 32-bit float сохраняет разрядность
 
 _SILENT_HINTS = ("hdmi", "displayport", "nvidia", "amd high definition", "spdif", "digital", "s/pdif")
 _PLAYER_HINTS = ("yandex", "яндекс", "spotify", "vk", "music", "chrome", "msedge", "firefox", "opera", "brave", "foobar", "aimp", "vlc")
@@ -142,11 +144,7 @@ def list_audio_sessions() -> list[AudioSessionInfo]:
 
 
 def list_render_endpoints() -> list[RenderEndpoint]:
-    """Возвращает активные CoreAudio endpoint'ы вывода (для выбора тихого маршрута)."""
-    import comtypes
-    from pycaw.constants import EDataFlow, ERole
-    from pycaw.pycaw import AudioUtilities
-
+    """Возвращает активные CoreAudio endpoint'ы вывода."""
     comtypes.CoInitialize()
     enum = AudioUtilities.GetDeviceEnumerator()
     default_id = ""
@@ -166,7 +164,6 @@ def list_render_endpoints() -> list[RenderEndpoint]:
             dev_id = dev.GetId()
             name = dev_id
             try:
-                # pycaw CreateDevice wraps IMMDevice with FriendlyName
                 wrapped = AudioUtilities.CreateDevice(dev)
                 if wrapped and wrapped.FriendlyName:
                     name = wrapped.FriendlyName
@@ -214,23 +211,30 @@ def _set_session_volume(session, vol: float) -> None:
 
 
 def _pick_speakers_output() -> int | None:
-    devs = sd.query_devices()
-    cands = [
-        i for i, d in enumerate(devs)
-        if d["max_output_channels"] > 0
-        and "cable" not in d["name"].lower()
-        and "voicemeeter" not in d["name"].lower()
-    ]
-    if not cands:
-        return None
-    default_out = sd.default.device[1]
-    if default_out in cands:
-        return default_out
-    for i in cands:
-        n = devs[i]["name"].lower()
-        if any(k in n for k in ("realtek", "динамики", "speakers", "наушники", "headphones")):
-            return i
-    return cands[0]
+    """Индекс реальных колонок/наушников, не виртуального кабеля."""
+    p = pyaudio.PyAudio()
+    try:
+        cands = [
+            i for i in range(p.get_device_count())
+            if (info := p.get_device_info_by_index(i))["maxOutputChannels"] > 0
+            and "cable" not in info["name"].lower()
+            and "voicemeeter" not in info["name"].lower()
+        ]
+        if not cands:
+            return None
+        try:
+            default_out = int(p.get_default_output_device_info()["index"])
+        except Exception:  # noqa: BLE001
+            default_out = -1
+        if default_out in cands:
+            return default_out
+        for i in cands:
+            n = p.get_device_info_by_index(i)["name"].lower()
+            if any(k in n for k in ("realtek", "динамики", "speakers", "наушники", "headphones")):
+                return i
+        return cands[0]
+    finally:
+        p.terminate()
 
 
 def _cleanup_on_exit(*_args) -> None:
@@ -255,18 +259,20 @@ class ProcessLiveEngine:
         self.pid = 0
         self.process_name = ""
         self.output_name = ""
-        self.isolation_mode = ""  # "route" | "duck"
+        self.isolation_mode = ""
         self.dsp: NativeRoomDsp | None = None
 
         self._proc: subprocess.Popen | None = None
-        self._out: sd.OutputStream | None = None
-        self._q: queue.Queue = queue.Queue(maxsize=24)
+        self._pa = None
+        self._stream = None
+        self._q: queue.Queue = queue.Queue(maxsize=8)
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._restore_volume: float | None = None
-        self._routed = False
         self._comp_db = 0.0
         self._last_lufs = -70.0
+        self._frame_bytes = BLOCK * CHANNELS * 4
+        self._out_buf = bytearray()
 
     def start(self, pid: int, process_name: str, preset: str, level_db: float) -> bool:
         global _ACTIVE_ENGINE
@@ -285,32 +291,41 @@ class ProcessLiveEngine:
 
         self.pid = pid
         self.process_name = process_name
-        self.output_name = sd.query_devices(out_dev)["name"]
-
-        # 1. Изолируем оригинал: приглушаем все аудиосессии выбранного приложения до 0.5% (-46 дБ)
-        #    и компенсируем +46 дБ перед DSP. Это надёжно убирает двойной звук у уже играющих потоков.
-        self._routed = False
-        self._restore_volume = None
         self._comp_db = 0.0
+        self._last_lufs = -70.0
 
+        try:
+            self._pa = pyaudio.PyAudio()
+            out_info = self._pa.get_device_info_by_index(out_dev)
+        except Exception as exc:  # noqa: BLE001
+            self.error = f"Аудиоустройство недоступно: {exc}"
+            self.stop()
+            return False
+        self.output_name = str(out_info["name"])
+
+        # 1. Изолируем оригинал: приглушаем все аудиосессии выбранного приложения
+        #    до 0.5% (-46 дБ) и компенсируем +46 дБ перед DSP.
+        self._restore_volume = None
         sessions = _find_matching_sessions(pid, process_name)
         if not sessions:
             self.error = f"Аудиосессия процесса {process_name} (pid {pid}) не найдена."
+            self.stop()
             return False
 
         vols = [float(s.SimpleAudioVolume.GetMasterVolume()) for s in sessions]
         max_vol = max(vols) if vols else 1.0
         self._restore_volume = max_vol if max_vol > 0.02 else 1.0
-        self._comp_db = -20.0 * float(np.log10(DUCK_VOL))
+        self._comp_db = -20.0 * math.log10(DUCK_VOL)
         _save_duck_state(process_name, self._restore_volume)
         for s in sessions:
             _set_session_volume(s, DUCK_VOL)
         self.isolation_mode = "оригинал приглушён (−46 дБ)"
 
-        # 3. Запускаем capture.exe (WASAPI Process Loopback)
+        # 2. DSP и захват процесса.
         self._stop.clear()
         self.dsp = NativeRoomDsp(preset=preset, fs=FS, channels=CHANNELS)
         self.dsp.update(preset=preset, level_db=-abs(float(level_db)), enabled=True)
+        self.dsp.set_input_gain_db(self._comp_db)
 
         self._proc = subprocess.Popen(
             [str(capture_exe), str(pid)],
@@ -321,17 +336,16 @@ class ProcessLiveEngine:
         )
 
         def reader() -> None:
-            frame_bytes = BLOCK * 8  # 32-bit float stereo
             buf = b""
             assert self._proc is not None and self._proc.stdout is not None
             try:
                 while not self._stop.is_set():
-                    chunk = self._proc.stdout.read(32768)
+                    chunk = self._proc.stdout.read(65536)
                     if not chunk:
                         break
                     buf += chunk
-                    while len(buf) >= frame_bytes:
-                        raw, buf = buf[:frame_bytes], buf[frame_bytes:]
+                    while len(buf) >= self._frame_bytes:
+                        raw, buf = buf[:self._frame_bytes], buf[self._frame_bytes:]
                         if self._q.full():
                             try:
                                 self._q.get_nowait()
@@ -356,45 +370,57 @@ class ProcessLiveEngine:
         threading.Thread(target=reader, daemon=True).start()
 
         def watchdog() -> None:
+            # Держим COM-сессии и проверяем только их громкость. Полный перебор
+            # сессий — раз в 4 секунды, чтобы поймать новую сессию плеера.
+            held = sessions
+            tick = 0
             while not self._stop.is_set():
+                tick += 1
                 try:
-                    for s in _find_matching_sessions(pid, process_name):
+                    for s in held:
                         if abs(float(s.SimpleAudioVolume.GetMasterVolume()) - DUCK_VOL) > 0.001:
                             _set_session_volume(s, DUCK_VOL)
                 except Exception:  # noqa: BLE001
-                    pass
-                time.sleep(0.3)
+                    held = []
+                if tick % 8 == 0 or not held:
+                    try:
+                        held = _find_matching_sessions(pid, process_name) or held
+                    except Exception:  # noqa: BLE001
+                        pass
+                self._stop.wait(0.5)
 
         threading.Thread(target=watchdog, daemon=True).start()
 
-        def out_cb(outdata, frames, time_info, status) -> None:  # noqa: ANN001
-            try:
-                raw = self._q.get_nowait()
-                data = np.frombuffer(raw, dtype="<f4").reshape(-1, CHANNELS)
-            except queue.Empty:
-                outdata[:] = 0
-                return
-            if len(data) < frames:
-                data = np.pad(data, ((0, frames - len(data)), (0, 0)))
+        def out_cb(_in_data, frames, _time_info, status):  # noqa: ANN001
+            need = frames * CHANNELS * 4
+            while len(self._out_buf) < need:
+                try:
+                    self._out_buf += self._q.get_nowait()
+                except queue.Empty:
+                    break
+            if len(self._out_buf) < need:
+                self._out_buf += b"\x00" * (need - len(self._out_buf))
+            data = bytearray(self._out_buf[:need])
+            del self._out_buf[:need]
             with self._lock:
-                if self.dsp is None:
-                    outdata[:] = 0
-                    return
-                y = self.dsp.process_f32(data[:frames], comp_db=self._comp_db)
-                self._last_lufs = self.dsp.last_src_lufs
-            outdata[:] = y[:frames]
+                dsp = self.dsp
+                if dsp is None:
+                    return (b"\x00" * need, pyaudio.paContinue)
+                dsp.process(data, frames, CHANNELS)
+                self._last_lufs = dsp.last_src_lufs
+            return (bytes(data), pyaudio.paContinue)
 
         try:
-            self._out = sd.OutputStream(
-                samplerate=FS,
+            self._stream = self._pa.open(
+                format=pyaudio.paFloat32,
                 channels=CHANNELS,
-                dtype="float32",
-                blocksize=BLOCK,
-                device=out_dev,
-                callback=out_cb,
-                latency="high",
+                rate=FS,
+                output=True,
+                output_device_index=out_dev,
+                frames_per_buffer=BLOCK,
+                stream_callback=out_cb,
             )
-            self._out.start()
+            self._stream.start_stream()
         except Exception as exc:  # noqa: BLE001
             self.error = str(exc)
             self.stop()
@@ -418,13 +444,20 @@ class ProcessLiveEngine:
         self.running = False
         self._stop.set()
 
-        if self._out is not None:
+        if self._stream is not None:
             try:
-                self._out.stop()
-                self._out.close()
+                self._stream.stop_stream()
+                self._stream.close()
             except Exception:  # noqa: BLE001
                 pass
-            self._out = None
+            self._stream = None
+
+        if self._pa is not None:
+            try:
+                self._pa.terminate()
+            except Exception:  # noqa: BLE001
+                pass
+            self._pa = None
 
         if self._proc is not None:
             try:
@@ -437,26 +470,17 @@ class ProcessLiveEngine:
                     pass
             self._proc = None
 
-        if self._routed:
-            route_exe = find_native_path("route.exe")
-            if route_exe.exists():
-                try:
-                    subprocess.run(
-                        [str(route_exe), "clear"],
-                        capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW,
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
-            self._routed = False
-
         if self._restore_volume is not None and self.pid:
             try:
                 for s in _find_matching_sessions(self.pid, self.process_name):
                     _set_session_volume(s, self._restore_volume)
             except Exception:  # noqa: BLE001
                 pass
+            else:
+                # Удаляем запись только после успешного возврата громкости:
+                # иначе следующий запуск сможет восстановить её из состояния.
+                _clear_duck_state()
             self._restore_volume = None
-        _clear_duck_state()
 
         with self._lock:
             if self.dsp is not None:
@@ -468,6 +492,7 @@ class ProcessLiveEngine:
                 self._q.get_nowait()
             except queue.Empty:
                 break
+        self._out_buf.clear()
 
         if _ACTIVE_ENGINE is self:
             _ACTIVE_ENGINE = None

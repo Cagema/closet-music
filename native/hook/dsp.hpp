@@ -525,6 +525,13 @@ public:
         }
     }
 
+    // Input compensation for a deliberately ducked source (e.g. -46 dB
+    // session volume). Applied before the stereo/wall chain, so the rest of
+    // the DSP sees the original level.
+    void set_input_gain_db(double gain_db) {
+        input_gain_ = std::pow(10.0, gain_db / 20.0);
+    }
+
     // Processes an interleaved float32 buffer in place.
     //   channels == 1 : the mono input is treated as dual-mono and folded back.
     //   channels >= 2 : channels 0/1 carry the stereo room; any extra channels
@@ -832,6 +839,8 @@ private:
                 l = static_cast<double>(data[base]);
                 r = static_cast<double>(data[base + 1]);
             }
+            l *= input_gain_;
+            r *= input_gain_;
             const double mid = (l + r) * 0.5;
             const double side = (l - r) * 0.5 * width;
             src_l_[static_cast<size_t>(i)] = mid + side;
@@ -1028,6 +1037,7 @@ private:
     DspParams params_;
     detail::RoomConfig cfg_;
     double post_gain_ = 1.0;
+    double input_gain_ = 1.0;
 
     // Wall / leak / K-weighting cascades.
     detail::Biquad chain_[kMaxSections];

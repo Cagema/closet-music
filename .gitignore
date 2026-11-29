@@ -10,6 +10,7 @@ build/
 build_onefile/
 dist/
 dist_onefile/
+dist_native/
 dist_test/
 build_test/
 *.spec

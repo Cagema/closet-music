@@ -28,6 +28,11 @@ __declspec(dllexport) void __cdecl closet_dsp_set_params(
     static_cast<closet::StreamRoomDsp*>(handle)->set_params(p);
 }
 
+__declspec(dllexport) void __cdecl closet_dsp_set_input_gain_db(void* handle, float gain_db) {
+    if (!handle) return;
+    static_cast<closet::StreamRoomDsp*>(handle)->set_input_gain_db(static_cast<double>(gain_db));
+}
+
 __declspec(dllexport) void __cdecl closet_dsp_process_f32(
     void* handle,
     float* data,

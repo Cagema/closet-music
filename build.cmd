@@ -6,12 +6,24 @@ cd /d "%~dp0"
 
 set "PY=.venv\Scripts\python.exe"
 set "ICON=%CD%\assets\icon.ico"
+set "CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%PY%" (
   echo [error] .venv not found. Create it first:
   echo   python -m venv .venv
-  echo   .venv\Scripts\python.exe -m pip install numpy scipy soundfile sounddevice pyaudiowpatch pillow pyinstaller
+  echo   .venv\Scripts\python.exe -m pip install pyaudiowpatch pycaw psutil comtypes pyinstaller pillow
   pause
   exit /b 1
+)
+
+rem --- 0. native tools (rebuild when the toolchains are present) ---
+if exist "%CSC%" (
+  "%CSC%" /nologo /target:exe /platform:x64 /out:native\capture.exe native\CaptureStream.cs
+  "%CSC%" /nologo /target:exe /platform:x64 /out:native\route.exe native\RouteAudio.cs
+)
+if exist "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" (
+  call native\hook\build_dsp_dll.cmd
+) else (
+  echo [warn] Visual Studio 2022 not found - using existing native\closet_dsp.dll
 )
 
 "%PY%" -m pip install --quiet --upgrade pyinstaller
@@ -22,9 +34,10 @@ rem --- 1. folder build (used by the installer) ---
   --icon "%ICON%" --distpath dist --workpath build --specpath build ^
   --add-binary "%CD%\native\capture.exe;native" --add-binary "%CD%\native\route.exe;native" ^
   --add-binary "%CD%\native\closet_dsp.dll;native" ^
-  --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch ^
-  --collect-all comtypes --collect-all pycaw --collect-all psutil ^
-  --collect-submodules scipy.sparse --hidden-import scipy.sparse._sparsetools ^
+  --collect-all pyaudiowpatch ^
+  --collect-all pycaw ^
+  --exclude-module numpy --exclude-module scipy --exclude-module soundfile ^
+  --exclude-module sounddevice --exclude-module PIL ^
   app\closet_gui.py
 if errorlevel 1 goto :fail
 
@@ -33,9 +46,10 @@ rem --- 2. single-file build (downloadable app + self-update) ---
   --icon "%ICON%" --distpath dist_onefile --workpath build_onefile --specpath build_onefile ^
   --add-binary "%CD%\native\capture.exe;native" --add-binary "%CD%\native\route.exe;native" ^
   --add-binary "%CD%\native\closet_dsp.dll;native" ^
-  --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch ^
-  --collect-all comtypes --collect-all pycaw --collect-all psutil ^
-  --collect-submodules scipy.sparse --hidden-import scipy.sparse._sparsetools ^
+  --collect-all pyaudiowpatch ^
+  --collect-all pycaw ^
+  --exclude-module numpy --exclude-module scipy --exclude-module soundfile ^
+  --exclude-module sounddevice --exclude-module PIL ^
   app\closet_gui.py
 if errorlevel 1 goto :fail
 

@@ -18,15 +18,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install numpy scipy soundfile sounddevice pyaudiowpatch pycaw comtypes psutil pillow pyinstaller
-
       - name: Verify version matches tag
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
@@ -36,77 +27,52 @@ jobs:
           Write-Host "version.py=$ver tag=$tag"
           if ($ver -ne $tag) { throw "Версия в app/version.py ($ver) не совпадает с тегом ($tag)" }
 
-      - name: Build native audio tools
+      - name: Build native C++ app
         shell: cmd
-        run: |
-          C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:exe /platform:x64 /out:native\capture.exe native\CaptureStream.cs
-          C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:exe /platform:x64 /out:native\route.exe native\RouteAudio.cs
-          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
-          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
-          cl /nologo /std:c++17 /EHsc /O2 /LD native\hook\dsp_c_api.cpp /Fe:native\closet_dsp.dll /Fo:native\hook\dsp_c_api.obj
+        run: native\closet_native\build.cmd
 
-      - name: Build (folder, для установщика)
-        run: >
-          python -m PyInstaller --noconfirm --windowed --onedir --name ClosetMusic
-          --icon assets/icon.ico
-          --add-binary "${{ github.workspace }}\native\capture.exe;native"
-          --add-binary "${{ github.workspace }}\native\route.exe;native"
-          --add-binary "${{ github.workspace }}\native\closet_dsp.dll;native"
-          --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch
-          --collect-all comtypes --collect-all pycaw --collect-all psutil
-          --collect-submodules scipy.sparse --hidden-import scipy.sparse._sparsetools
-          app/closet_gui.py
-
-      - name: Build (один файл, для скачивания и автообновления)
-        run: >
-          python -m PyInstaller --noconfirm --onefile --windowed --name ClosetMusic
-          --icon assets/icon.ico --distpath dist_onefile
-          --add-binary "${{ github.workspace }}\native\capture.exe;native"
-          --add-binary "${{ github.workspace }}\native\route.exe;native"
-          --add-binary "${{ github.workspace }}\native\closet_dsp.dll;native"
-          --collect-all soundfile --collect-all sounddevice --collect-all pyaudiowpatch
-          --collect-all comtypes --collect-all pycaw --collect-all psutil
-          --collect-submodules scipy.sparse --hidden-import scipy.sparse._sparsetools
-          app/closet_gui.py
-
-      - name: Check single-file build
+      - name: Check native build
         shell: pwsh
         run: |
-          $exe = "dist_onefile/ClosetMusic.exe"
+          $exe = "native/closet_native.exe"
           if (!(Test-Path $exe)) { throw "нет $exe" }
           $size = (Get-Item $exe).Length / 1MB
-          Write-Host ("одним файлом: {0:N1} МБ" -f $size)
-          if ($size -lt 20) { throw "подозрительно маленький exe: $size МБ" }
-          # GUI-приложение: только Start-Process -Wait, иначе PowerShell не дождётся
-          $proc = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru
-          Write-Host "exit=$($proc.ExitCode)"
-          if ($proc.ExitCode -ne 0) { throw "собранный exe не запускается (--version)" }
-          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  ClosetMusic.exe" | Out-File -Encoding ascii "dist_onefile/ClosetMusic.exe.sha256"
-          Write-Host "sha256: $hash"
+          Write-Host ("native exe: {0:N2} МБ" -f $size)
+          if ($size -lt 0.3) { throw "подозрительно маленький exe: $size МБ" }
+          & native/closet_native_cli.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "CLI --version завершился с $LASTEXITCODE" }
 
-      - name: Prepare package
+      - name: Prepare single-file app and installer folder
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          try {
-            $dst = "dist/ClosetMusic"
-            if (!(Test-Path $dst)) { throw "PyInstaller не создал $dst" }
-            Copy-Item README.md "$dst/README.txt" -Force
-            New-Item -ItemType Directory -Force "$dst/sample" | Out-Null
-            Write-Host "генерация примера трека"
-            python app/make_demo.py "$dst/sample/demo_loop.wav"
-            if ($LASTEXITCODE -ne 0) { throw "make_demo вернул $LASTEXITCODE" }
-            Copy-Item demo/src/cole_porter.ogg "$dst/sample/cole_porter.ogg" -Force
-            Copy-Item demo/ATTRIBUTION.md "$dst/sample/ATTRIBUTION.md" -Force
-            $count = (Get-ChildItem $dst -Recurse -File).Count
-            Write-Host "файлов в пакете: $count"
-            if ($count -lt 100) { throw "подозрительно мало файлов: $count" }
-          } catch {
-            Write-Host "::error::Упаковка не удалась: $($_.Exception.Message)"
-            Write-Host $_.ScriptStackTrace
-            throw
+          New-Item -ItemType Directory -Force "dist_onefile" | Out-Null
+          Copy-Item "native/closet_native.exe" "dist_onefile/ClosetMusic.exe" -Force
+          $ver = (Select-String -Path app/version.py -Pattern '__version__ = "([^"]+)"').Matches[0].Groups[1].Value
+          # 0.3.9's Python updater rejects assets below 5 MiB. Pad only the
+          # first native release so existing users can cross over; later
+          # native updates use the native updater and stay ~0.5 MiB.
+          if ($ver -eq "0.4.0") {
+            $padded = 5.5 * 1024 * 1024
+            $path = (Resolve-Path "dist_onefile/ClosetMusic.exe").Path
+            if ((Get-Item $path).Length -lt $padded) {
+              $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite)
+              $fs.SetLength([int64]$padded)
+              $fs.Close()
+              Write-Host "legacy updater bridge: padded 0.4.0 exe to 5.5 MiB"
+            }
           }
+          $hash = (Get-FileHash "dist_onefile/ClosetMusic.exe" -Algorithm SHA256).Hash.ToLower()
+          "$hash  ClosetMusic.exe" | Out-File -Encoding ascii "dist_onefile/ClosetMusic.exe.sha256"
+          Write-Host "sha256: $hash"
+
+          $dst = "dist/ClosetMusic"
+          New-Item -ItemType Directory -Force $dst | Out-Null
+          Copy-Item "native/closet_native.exe" "$dst/ClosetMusic.exe" -Force
+          Copy-Item "README.md" "$dst/README.txt" -Force
+          New-Item -ItemType Directory -Force "$dst/sample" | Out-Null
+          Copy-Item "demo/src/cole_porter.ogg" "$dst/sample/cole_porter.ogg" -Force
+          Copy-Item "demo/ATTRIBUTION.md" "$dst/sample/ATTRIBUTION.md" -Force
 
       - name: Build installer
         id: installer

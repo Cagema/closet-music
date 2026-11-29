@@ -19,7 +19,14 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install numpy scipy soundfile sounddevice pyaudiowpatch pycaw comtypes psutil pillow
+          pip install numpy scipy soundfile pyaudiowpatch pycaw psutil comtypes
 
       - name: Smoke test (effect pipeline)
-        run: python app/closet_gui.py --selftest demo/src/cole_porter.ogg
+        run: python app/dev_selftest.py demo/src/cole_porter.ogg
+
+      - name: Build native C++ app
+        shell: cmd
+        run: native\closet_native\build.cmd
+
+      - name: Smoke test (native CLI)
+        run: native\closet_native_cli.exe --list
