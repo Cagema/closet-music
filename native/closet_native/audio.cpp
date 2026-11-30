@@ -166,7 +166,8 @@ public:
             return false;
         }
         if (!handler->Wait(5000)) {
-            CoTaskMemFree(blob);
+            // The async activation may still be running and reading the blob.
+            // Leaking 12 bytes is safer than a use-after-free here.
             error = L"Активация process loopback: таймаут";
             return false;
         }
@@ -227,7 +228,8 @@ public:
 
 private:
     void Run() {
-        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (FAILED(com)) return;
         std::vector<float> silence(kBlockFrames * 2, 0.0f);
         while (!stop_) {
             UINT32 packet = 0;
@@ -259,11 +261,10 @@ private:
             }
             if (!got_data) Sleep(4);
         }
-        CoUninitialize();
+        if (SUCCEEDED(com)) CoUninitialize();
     }
 
-    DWORD pid_ = 0;
-    int sample_rate_ = 48000;
+    DWORD pid_ = 0;    int sample_rate_ = 48000;
     Callback callback_;
     std::atomic<bool> stop_{false};
     std::thread thread_;
@@ -309,7 +310,7 @@ public:
         }
         const bool is_float =
             mix->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
-            (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
+            (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mix->cbSize >= 22 &&
              reinterpret_cast<WAVEFORMATEXTENSIBLE*>(mix)->SubFormat ==
                  KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
         if (mix->nChannels != 2 || mix->wBitsPerSample != 32 || !is_float) {
@@ -381,7 +382,8 @@ public:
 
 private:
     void Run() {
-        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (FAILED(com)) return;
         DWORD task_index = 0;
         HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task_index);
         while (!stop_) {
@@ -399,7 +401,7 @@ private:
             render_client_->ReleaseBuffer(available, 0);
         }
         if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
-        CoUninitialize();
+        if (SUCCEEDED(com)) CoUninitialize();
     }
 
     Callback callback_;

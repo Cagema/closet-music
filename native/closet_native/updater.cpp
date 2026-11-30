@@ -44,19 +44,23 @@ bool HttpRequest(const std::wstring& url, bool no_redirect, bool read_body,
     components.dwHostNameLength = static_cast<DWORD>(-1);
     components.dwUrlPathLength = static_cast<DWORD>(-1);
     components.dwExtraInfoLength = static_cast<DWORD>(-1);
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &components)) {
+    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &components) ||
+        !components.lpszHostName || !components.lpszUrlPath ||
+        components.dwHostNameLength == 0) {
         error = LastErrorText(L"WinHttpCrackUrl");
         return false;
     }
 
     const std::wstring host(components.lpszHostName, components.dwHostNameLength);
     std::wstring path(components.lpszUrlPath, components.dwUrlPathLength);
-    if (components.dwExtraInfoLength > 0) {
+    if (components.dwExtraInfoLength > 0 && components.lpszExtraInfo) {
         path.append(components.lpszExtraInfo, components.dwExtraInfoLength);
     }
 
-    HINTERNET session = WinHttpOpen(L"ClosetMusic/0.4.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET session = WinHttpOpen(
+        (std::wstring(L"ClosetMusic/") + kAppVersion).c_str(),
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+        WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
         error = LastErrorText(L"WinHttpOpen");
         return false;
@@ -118,8 +122,24 @@ bool HttpRequest(const std::wstring& url, bool no_redirect, bool read_body,
     }
 
     if (read_body) {
+        constexpr size_t kMaxBody = 64u * 1024u * 1024u;
         DWORD available = 0;
-        while (WinHttpQueryDataAvailable(request, &available) && available > 0) {
+        for (;;) {
+            if (!WinHttpQueryDataAvailable(request, &available)) {
+                error = LastErrorText(L"WinHttpQueryDataAvailable");
+                WinHttpCloseHandle(request);
+                WinHttpCloseHandle(connection);
+                WinHttpCloseHandle(session);
+                return false;
+            }
+            if (available == 0) break;
+            if (response.body.size() + available > kMaxBody) {
+                error = L"Слишком большой ответ сервера";
+                WinHttpCloseHandle(request);
+                WinHttpCloseHandle(connection);
+                WinHttpCloseHandle(session);
+                return false;
+            }
             std::vector<char> chunk(available);
             DWORD read = 0;
             if (!WinHttpReadData(request, chunk.data(), available, &read)) {
@@ -191,9 +211,13 @@ std::wstring Sha256(const std::vector<unsigned char>& data) {
         BCryptCloseAlgorithmProvider(algorithm, 0);
         return L"";
     }
-    BCryptHashData(hash, const_cast<PUCHAR>(data.data()),
-                   static_cast<ULONG>(data.size()), 0);
-    BCryptFinishHash(hash, digest, sizeof(digest), 0);
+    if (!BCRYPT_SUCCESS(BCryptHashData(hash, const_cast<PUCHAR>(data.data()),
+                                       static_cast<ULONG>(data.size()), 0)) ||
+        !BCRYPT_SUCCESS(BCryptFinishHash(hash, digest, sizeof(digest), 0))) {
+        BCryptDestroyHash(hash);
+        BCryptCloseAlgorithmProvider(algorithm, 0);
+        return L"";
+    }
     BCryptDestroyHash(hash);
     BCryptCloseAlgorithmProvider(algorithm, 0);
 
@@ -273,7 +297,14 @@ UpdateInfo CheckForUpdate(const std::wstring& current_version) {
                                                 end - start - marker.size());
     if (!tag.empty() && (tag.front() == L'v' || tag.front() == L'V')) tag.erase(tag.begin());
     tag = Trim(tag);
-    if (tag.empty() || !IsNewer(tag, current_version)) return info;
+    if (tag.empty() || tag.size() > 32 ||
+        !std::all_of(tag.begin(), tag.end(), [](wchar_t c) {
+            return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'z') ||
+                   (c >= L'A' && c <= L'Z') || c == L'.' || c == L'-' || c == L'_';
+        })) {
+        return info;
+    }
+    if (!IsNewer(tag, current_version)) return info;
 
     const std::wstring base = L"https://github.com/" + std::wstring(kRepo) +
                               L"/releases/download/v" + tag + L"/";
@@ -311,25 +342,44 @@ bool DownloadUpdate(const UpdateInfo& info, const std::wstring& destination,
         return false;
     }
 
-    if (!info.sha_url.empty()) {
-        HttpResponse sha;
-        if (HttpRequest(info.sha_url, false, true, sha, error) && sha.status == 200) {
-            std::string expected = sha.body;
-            const size_t space = expected.find_first_of(" \t\r\n");
-            if (space != std::string::npos) expected.resize(space);
-            std::wstring wide(expected.begin(), expected.end());
-            std::transform(wide.begin(), wide.end(), wide.begin(),
-                           [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+    if (info.sha_url.empty()) {
+        DeleteFileW(destination.c_str());
+        error = L"В релизе отсутствует SHA-256 — обновление отклонено";
+        return false;
+    }
 
-            std::vector<unsigned char> bytes;
-            if (!ReadFileBytes(destination, bytes, error)) return false;
-            const std::wstring actual = Sha256(bytes);
-            if (!expected.empty() && actual != wide) {
-                DeleteFileW(destination.c_str());
-                error = L"Контрольная сумма не совпала";
-                return false;
-            }
-        }
+    HttpResponse sha;
+    if (!HttpRequest(info.sha_url, false, true, sha, error) || sha.status != 200) {
+        DeleteFileW(destination.c_str());
+        if (error.empty()) error = L"Не удалось скачать SHA-256";
+        return false;
+    }
+
+    std::string expected = sha.body;
+    const size_t space = expected.find_first_of(" \t\r\n");
+    if (space != std::string::npos) expected.resize(space);
+    if (expected.size() != 64 ||
+        !std::all_of(expected.begin(), expected.end(), [](char c) {
+            return std::isxdigit(static_cast<unsigned char>(c)) != 0;
+        })) {
+        DeleteFileW(destination.c_str());
+        error = L"Некорректный SHA-256 в релизе";
+        return false;
+    }
+    std::wstring wide(expected.begin(), expected.end());
+    std::transform(wide.begin(), wide.end(), wide.begin(),
+                   [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+
+    std::vector<unsigned char> bytes;
+    if (!ReadFileBytes(destination, bytes, error)) {
+        DeleteFileW(destination.c_str());
+        return false;
+    }
+    const std::wstring actual = Sha256(bytes);
+    if (actual.empty() || actual != wide) {
+        DeleteFileW(destination.c_str());
+        error = L"Контрольная сумма не совпала";
+        return false;
     }
     return true;
 }
@@ -366,7 +416,8 @@ bool ApplyUpdate(const std::wstring& downloaded, std::wstring& error) {
                  L"версию вручную.";
         return false;
     }
-    if (!MoveFileExW(downloaded.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    if (!MoveFileExW(downloaded.c_str(), exe.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
         MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING);
         error = LastErrorText(L"Не удалось заменить exe");
         return false;
@@ -377,9 +428,12 @@ bool ApplyUpdate(const std::wstring& downloaded, std::wstring& error) {
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
     const std::wstring directory = std::filesystem::path(exe).parent_path().wstring();
-    CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE,
-                   DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, nullptr, directory.c_str(),
-                   &startup, &process);
+    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE,
+                        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, nullptr,
+                        directory.c_str(), &startup, &process)) {
+        error = LastErrorText(L"Обновление установлено, но не удалось перезапустить");
+        return false;
+    }
     if (process.hProcess) CloseHandle(process.hProcess);
     if (process.hThread) CloseHandle(process.hThread);
     return true;

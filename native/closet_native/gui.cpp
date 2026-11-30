@@ -131,10 +131,28 @@ struct Gfx {
         width = rc.right;
         height = rc.bottom;
         HDC screen = GetDC(hwnd);
+        if (!screen) return false;
         dc = CreateCompatibleDC(screen);
+        if (!dc) {
+            ReleaseDC(hwnd, screen);
+            return false;
+        }
         bitmap = CreateCompatibleBitmap(screen, width, height);
-        old_bitmap = SelectObject(dc, bitmap);
         ReleaseDC(hwnd, screen);
+        if (!bitmap) {
+            DeleteDC(dc);
+            dc = nullptr;
+            return false;
+        }
+        old_bitmap = SelectObject(dc, bitmap);
+        if (!old_bitmap || old_bitmap == HGDI_ERROR) {
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            bitmap = nullptr;
+            dc = nullptr;
+            old_bitmap = nullptr;
+            return false;
+        }
         SetBkMode(dc, TRANSPARENT);
 
         auto font = [](int height, int weight, const wchar_t* family) {
@@ -496,14 +514,14 @@ void DrawMain(AppState& app, const Layout& l) {
 
     const int lufs_x = l.play.right + 24;
     const float lufs = app.engine.running() ? app.engine.source_lufs() : -70.0f;
-    wchar_t value[32];
+    wchar_t value[32] = L"—";
     if (lufs > -60.0f) {
-        swprintf_s(value, L"%.1f", static_cast<double>(lufs));
-        for (wchar_t* p = value; *p; ++p) {
-            if (*p == L'-') *p = L'−';
+        if (swprintf_s(value, L"%.1f", static_cast<double>(lufs)) < 0) {
+            wcscpy_s(value, L"—");
         }
-    } else {
-        wcscpy_s(value, L"—");
+        for (wchar_t* p = value; *p; ++p) {
+            if (*p == L'-') *p = L'\u2212';
+        }
     }
     Text(dc, value, app.gfx.mono, {lufs_x, 508, lufs_x + 90, 530}, kInk);
     Text(dc, L"LUFS источника", app.gfx.tiny, {lufs_x, 530, lufs_x + 120, 545}, kDim);
@@ -649,17 +667,33 @@ void StartUpdate(AppState& app) {
     const HWND hwnd = app.hwnd;
     std::thread([hwnd, info] {
         wchar_t temp[MAX_PATH] = {};
-        GetTempPathW(MAX_PATH, temp);
-        const std::wstring path = std::wstring(temp) + L"ClosetMusic_update.exe";
+        wchar_t file[MAX_PATH] = {};
         std::wstring error;
+        if (!GetTempPathW(MAX_PATH, temp) ||
+            !GetTempFileNameW(temp, L"cmu", 0, file)) {
+            error = L"Не удалось создать временный файл";
+            auto* payload = new std::wstring(error);
+            if (!PostMessageW(hwnd, WM_APP_UPDATE_ERROR, 0,
+                              reinterpret_cast<LPARAM>(payload))) {
+                delete payload;
+            }
+            return;
+        }
+        const std::wstring path = file;
         if (!DownloadUpdate(info, path, error)) {
-            PostMessageW(hwnd, WM_APP_UPDATE_ERROR, 0,
-                         reinterpret_cast<LPARAM>(new std::wstring(error)));
+            auto* payload = new std::wstring(error);
+            if (!PostMessageW(hwnd, WM_APP_UPDATE_ERROR, 0,
+                              reinterpret_cast<LPARAM>(payload))) {
+                delete payload;
+            }
             return;
         }
         if (!ApplyUpdate(path, error)) {
-            PostMessageW(hwnd, WM_APP_UPDATE_ERROR, 0,
-                         reinterpret_cast<LPARAM>(new std::wstring(error)));
+            auto* payload = new std::wstring(error);
+            if (!PostMessageW(hwnd, WM_APP_UPDATE_ERROR, 0,
+                              reinterpret_cast<LPARAM>(payload))) {
+                delete payload;
+            }
             return;
         }
         PostMessageW(hwnd, WM_APP_UPDATE_DONE, 0, 0);
@@ -934,7 +968,8 @@ int RunGui(HINSTANCE instance) {
 
 }  // namespace
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR,
+                    _In_ int) {
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     bool cli = argc > 1;

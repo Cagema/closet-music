@@ -37,11 +37,18 @@ ComPtr<IMMDevice> DefaultRenderDevice() {
     return device;
 }
 
+std::wstring LocalAppDataPath() {
+    const DWORD size = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
+    if (size == 0) return L".";
+    std::wstring buffer(size, L'\0');
+    const DWORD written = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer.data(), size);
+    if (written == 0 || written >= size) return L".";
+    buffer.resize(written);
+    return buffer;
+}
+
 std::wstring StatePath() {
-    wchar_t buffer[MAX_PATH] = {};
-    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, MAX_PATH);
-    std::filesystem::path dir = n ? std::filesystem::path(std::wstring(buffer, n))
-                                  : std::filesystem::path(L".");
+    std::filesystem::path dir = LocalAppDataPath();
     dir /= L"ClosetMusic";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);

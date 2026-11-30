@@ -104,8 +104,11 @@ def latest_release(timeout: float = 4.0) -> dict | None:
 def download(url: str, dest: Path, progress=None, timeout: float = 20.0) -> Path:
     """Скачать файл с прогрессом (progress(0..1))."""
     req = urllib.request.Request(url, headers={"User-Agent": "ClosetMusic"})
+    limit = 128 * 1024 * 1024
     with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest, "wb") as fh:
         total = int(resp.headers.get("Content-Length") or 0)
+        if total > limit:
+            raise RuntimeError("файл обновления слишком большой")
         done = 0
         while True:
             chunk = resp.read(262144)
@@ -113,6 +116,8 @@ def download(url: str, dest: Path, progress=None, timeout: float = 20.0) -> Path
                 break
             fh.write(chunk)
             done += len(chunk)
+            if done > limit:
+                raise RuntimeError("файл обновления слишком большой")
             if progress and total:
                 progress(min(done / total, 1.0))
     return dest
@@ -192,7 +197,9 @@ def download_update(rel: dict, progress=None) -> Path:
     if tmp.stat().st_size < 300 * 1024:
         raise RuntimeError("скачанный файл подозрительно мал")
 
-    want = expected_sha(rel["sha_url"]) if rel.get("sha_url") else None
-    if want and sha256(tmp) != want:
+    want = expected_sha(rel.get("sha_url") or "")
+    if not want:
+        raise RuntimeError("в релизе нет корректной SHA-256 — обновление отклонено")
+    if sha256(tmp) != want:
         raise RuntimeError("контрольная сумма не совпала — файл повреждён")
     return tmp
