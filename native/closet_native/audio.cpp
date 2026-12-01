@@ -442,7 +442,7 @@ bool NativeEngine::Start(DWORD pid, const std::wstring& process_name, int preset
         restore_volume_ = std::max(restore_volume_, session.volume);
     }
     if (restore_volume_ <= 0.02f) restore_volume_ = 1.0f;
-    SaveDuckState(process_name_, restore_volume_);
+    SaveDuckState(process_name_, restore_volume_, GetCurrentProcessId());
 
     int ducked = 0;
     for (const auto& session : sessions_) {
@@ -454,6 +454,7 @@ bool NativeEngine::Start(DWORD pid, const std::wstring& process_name, int preset
         return false;
     }
     ducked_ = true;
+    StartDuckWatchdog();
 
     ring_ = std::make_unique<SampleRing>(16384);
     render_ = std::make_unique<WasapiRender>(

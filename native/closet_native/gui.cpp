@@ -19,6 +19,7 @@
 #pragma comment(lib, "dwmapi.lib")
 
 int RunCliPublic(int argc, wchar_t** argv);
+int RunWatchdog(int argc, wchar_t** argv);
 
 namespace {
 
@@ -929,6 +930,17 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
 }
 
 int RunGui(HINSTANCE instance) {
+    HANDLE instance_mutex =
+        CreateMutexW(nullptr, TRUE, L"Local\\ClosetMusicSingleInstance");
+    if (!instance_mutex) return 1;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(instance_mutex);
+        MessageBoxW(nullptr, L"Closet Music уже запущен.", L"Closet Music",
+                    MB_OK | MB_ICONINFORMATION);
+        return 0;
+    }
+    RecoverDuckedVolume();
+
     WNDCLASSEXW cls{};
     cls.cbSize = sizeof(cls);
     cls.lpfnWndProc = WindowProc;
@@ -938,7 +950,11 @@ int RunGui(HINSTANCE instance) {
     if (!cls.hIcon) cls.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
     cls.hIconSm = cls.hIcon;
     cls.lpszClassName = kClassName;
-    if (!RegisterClassExW(&cls)) return 1;
+    if (!RegisterClassExW(&cls)) {
+        ReleaseMutex(instance_mutex);
+        CloseHandle(instance_mutex);
+        return 1;
+    }
 
     auto* app = new AppState();
     const DWORD style = WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU;
@@ -948,6 +964,8 @@ int RunGui(HINSTANCE instance) {
                                 nullptr, nullptr, instance, app);
     if (!hwnd) {
         delete app;
+        ReleaseMutex(instance_mutex);
+        CloseHandle(instance_mutex);
         return 1;
     }
 
@@ -965,6 +983,8 @@ int RunGui(HINSTANCE instance) {
         DispatchMessageW(&message);
     }
     delete app;
+    ReleaseMutex(instance_mutex);
+    CloseHandle(instance_mutex);
     return static_cast<int>(message.wParam);
 }
 
@@ -974,7 +994,8 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR,
                     _In_ int) {
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool cli = argc > 1;
+    bool watchdog = argc > 1 && wcscmp(argv[1], L"--watchdog") == 0;
+    bool cli = argc > 1 && !watchdog;
     for (int i = 1; i < argc; ++i) {
         if (wcscmp(argv[i], L"--updated") == 0 || wcscmp(argv[i], L"--gui") == 0) {
             cli = false;
@@ -993,8 +1014,14 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR,
         return 1;
     }
 
+    if (watchdog) {
+        const int watchdog_result = RunWatchdog(argc, argv);
+        CoUninitialize();
+        if (argv) LocalFree(argv);
+        return watchdog_result;
+    }
+
     CleanupOldVersion();
-    RecoverDuckedVolume();
     int result = 0;
     if (cli) {
         result = RunCliPublic(argc, argv);

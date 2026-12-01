@@ -29,5 +29,7 @@ std::wstring DefaultOutputName();
 // Crash recovery: the file is written while the source is ducked and removed
 // only after the volume has been restored successfully.
 bool RecoverDuckedVolume();
-void SaveDuckState(const std::wstring& process_name, float volume);
+void SaveDuckState(const std::wstring& process_name, float volume, DWORD owner_pid);
 void ClearDuckState();
+bool DuckStateExists();
+bool StartDuckWatchdog();

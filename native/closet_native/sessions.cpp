@@ -55,6 +55,32 @@ std::wstring StatePath() {
     return (dir / L"native_duck.txt").wstring();
 }
 
+bool IsProcessAlive(DWORD pid) {
+    if (pid == 0) return false;
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!process) {
+        // Access denied usually means the process exists but is protected.
+        return GetLastError() == ERROR_ACCESS_DENIED;
+    }
+    const DWORD wait = WaitForSingleObject(process, 0);
+    CloseHandle(process);
+    return wait == WAIT_TIMEOUT;
+}
+
+std::wstring ExePath() {
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD length =
+            GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (length == 0) return L"";
+        if (length < path.size()) {
+            path.resize(length);
+            return path;
+        }
+        path.resize(path.size() * 2);
+    }
+}
+
 }  // namespace
 
 std::wstring ProcessName(DWORD pid) {
@@ -176,32 +202,67 @@ bool RecoverDuckedVolume() {
 
     std::wstring name;
     float volume = 1.0f;
+    DWORD owner_pid = 0;
     std::getline(in, name);
     in >> volume;
+    in >> owner_pid;
     in.close();
 
     if (name.empty()) {
         ClearDuckState();
         return false;
     }
+    // The app that ducked the source is still alive: it owns the current
+    // state and will restore the volume itself. A second instance or the
+    // watchdog must not touch it.
+    if (owner_pid != 0 && IsProcessAlive(owner_pid)) return false;
 
     bool restored = false;
+    bool still_ducked = false;
     for (auto& session : FindAudioSessions(0, name)) {
         if (session.volume <= 0.02f) {
-            if (SetSessionVolume(session, volume > 0.02f ? volume : 1.0f)) restored = true;
+            if (SetSessionVolume(session, volume > 0.02f ? volume : 1.0f)) {
+                restored = true;
+            } else {
+                still_ducked = true;
+            }
         }
     }
-    if (restored) ClearDuckState();
+    if (restored || !still_ducked) ClearDuckState();
     return restored;
 }
 
-void SaveDuckState(const std::wstring& process_name, float volume) {
+void SaveDuckState(const std::wstring& process_name, float volume, DWORD owner_pid) {
     std::wofstream out(StatePath().c_str(), std::ios::trunc);
     if (!out) return;
-    out << process_name << L"\n" << volume << L"\n";
+    out << process_name << L"\n" << volume << L"\n" << owner_pid << L"\n";
 }
 
 void ClearDuckState() {
     std::error_code ec;
     std::filesystem::remove(StatePath(), ec);
+}
+
+bool DuckStateExists() {
+    return GetFileAttributesW(StatePath().c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool StartDuckWatchdog() {
+    const std::wstring exe = ExePath();
+    if (exe.empty()) return false;
+
+    std::wstring command = L"\"" + exe + L"\" --watchdog " +
+                          std::to_wstring(GetCurrentProcessId());
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    const std::wstring directory = std::filesystem::path(exe).parent_path().wstring();
+    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE,
+                        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+                        nullptr, directory.c_str(), &startup, &process)) {
+        return false;
+    }
+    if (process.hProcess) CloseHandle(process.hProcess);
+    if (process.hThread) CloseHandle(process.hThread);
+    return true;
 }

@@ -125,6 +125,40 @@ int RunCliPublic(int argc, wchar_t** argv) {
     return RunCli(argc, argv);
 }
 
+int RunWatchdog(int argc, wchar_t** argv) {
+    if (argc < 3) return 2;
+    const DWORD parent_pid = static_cast<DWORD>(_wtoi(argv[2]));
+
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\ClosetMusicVolumeWatchdog");
+    if (!mutex) return 1;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(mutex);
+        return 0;
+    }
+
+    HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, parent_pid);
+    if (!parent) {
+        RecoverDuckedVolume();
+        ReleaseMutex(mutex);
+        CloseHandle(mutex);
+        return 0;
+    }
+
+    for (;;) {
+        const DWORD wait = WaitForSingleObject(parent, 1000);
+        if (wait == WAIT_OBJECT_0) {
+            RecoverDuckedVolume();
+            break;
+        }
+        if (wait == WAIT_FAILED || !DuckStateExists()) break;
+    }
+
+    CloseHandle(parent);
+    ReleaseMutex(mutex);
+    CloseHandle(mutex);
+    return 0;
+}
+
 #ifdef CLOSET_CLI
 int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
@@ -133,7 +167,11 @@ int wmain(int argc, wchar_t** argv) {
         wprintf(L"CoInitializeEx failed: 0x%08X\n", hr);
         return 1;
     }
-    RecoverDuckedVolume();
+    if (argc > 1 && wcscmp(argv[1], L"--watchdog") == 0) {
+        const int watchdog_result = RunWatchdog(argc, argv);
+        CoUninitialize();
+        return watchdog_result;
+    }
     CleanupOldVersion();
     int result = RunCli(argc, argv);
     CoUninitialize();

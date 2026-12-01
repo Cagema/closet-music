@@ -3,7 +3,7 @@
 #include <functional>
 #include <string>
 
-inline constexpr wchar_t kAppVersion[] = L"0.4.8";
+inline constexpr wchar_t kAppVersion[] = L"0.4.9";
 
 struct UpdateInfo {
     bool available = false;
