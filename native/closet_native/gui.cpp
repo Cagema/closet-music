@@ -205,7 +205,7 @@ struct AppState {
     std::vector<AudioSession> sessions;
     int selected = -1;
     int preset = 4;
-    int level = 6;
+    int level = 0;
     bool dropdown = false;
     bool dragging = false;
     bool updating = false;
