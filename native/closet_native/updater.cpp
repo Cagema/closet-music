@@ -402,12 +402,65 @@ std::wstring CurrentExePath() {
 
 UpdateInfo CheckForUpdate(const std::wstring& current_version) {
     UpdateInfo info;
+
+    auto accept_tag = [&](std::wstring tag) -> bool {
+        if (!tag.empty() && (tag.front() == L'v' || tag.front() == L'V')) tag.erase(tag.begin());
+        tag = Trim(tag);
+        if (tag.empty() || tag.size() > 32 ||
+            !std::all_of(tag.begin(), tag.end(), [](wchar_t c) {
+                return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'z') ||
+                       (c >= L'A' && c <= L'Z') || c == L'.' || c == L'-' || c == L'_';
+            }) ||
+            !IsNewer(tag, current_version)) {
+            return false;
+        }
+        const std::wstring base = L"https://github.com/" + std::wstring(kRepo) +
+                                  L"/releases/download/v" + tag + L"/";
+        info.available = true;
+        info.version = tag;
+        info.page_url = L"https://github.com/" + std::wstring(kRepo) +
+                        L"/releases/tag/v" + tag;
+        info.exe_url = base + L"ClosetMusic.exe";
+        info.sha_url = base + L"ClosetMusic.exe.sha256";
+        return true;
+    };
+
+    // GitHub API is authoritative and not affected by the CDN cache of the
+    // releases/latest redirect. If it is rate-limited or blocked, fall back.
+    HttpResponse api;
+    std::wstring api_error;
+    if (HttpRequest(L"https://api.github.com/repos/" + std::wstring(kRepo) +
+                        L"/releases/latest",
+                    false, true, api, api_error) &&
+        api.status == 200) {
+        bool got_tag = false;
+        const std::string key = "\"tag_name\"";
+        const size_t key_pos = api.body.find(key);
+        if (key_pos != std::string::npos) {
+            const size_t colon = api.body.find(':', key_pos + key.size());
+            const size_t begin = colon == std::string::npos
+                                     ? std::string::npos
+                                     : api.body.find('"', colon + 1);
+            const size_t end = begin == std::string::npos
+                                   ? std::string::npos
+                                   : api.body.find('"', begin + 1);
+            if (begin != std::string::npos && end != std::string::npos) {
+                const std::string tag_utf8 = api.body.substr(begin + 1, end - begin - 1);
+                accept_tag(std::wstring(tag_utf8.begin(), tag_utf8.end()));
+                got_tag = true;
+            }
+        }
+        if (got_tag) return info;
+    }
+
+    // Fallback: redirect + cache-buster. The query keeps a stale CDN entry
+    // for releases/latest from hiding a newly published release.
     HttpResponse response;
     std::wstring error;
-    if (!HttpRequest(L"https://github.com/" + std::wstring(kRepo) + L"/releases/latest",
-                     true, false, response, error)) {
-        return info;
-    }
+    const std::wstring latest_url =
+        L"https://github.com/" + std::wstring(kRepo) + L"/releases/latest?cb=" +
+        std::to_wstring(GetTickCount64());
+    if (!HttpRequest(latest_url, true, false, response, error)) return info;
     if (response.status < 300 || response.status >= 400 || response.location.empty()) {
         return info;
     }
@@ -417,27 +470,13 @@ UpdateInfo CheckForUpdate(const std::wstring& current_version) {
     if (start == std::wstring::npos) return info;
     size_t end = response.location.find_first_of(L"/?#", start + marker.size());
     if (end == std::wstring::npos) end = response.location.size();
-    std::wstring tag = response.location.substr(start + marker.size(),
-                                                end - start - marker.size());
-    if (!tag.empty() && (tag.front() == L'v' || tag.front() == L'V')) tag.erase(tag.begin());
-    tag = Trim(tag);
-    if (tag.empty() || tag.size() > 32 ||
-        !std::all_of(tag.begin(), tag.end(), [](wchar_t c) {
-            return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'z') ||
-                   (c >= L'A' && c <= L'Z') || c == L'.' || c == L'-' || c == L'_';
-        })) {
-        return info;
-    }
-    if (!IsNewer(tag, current_version)) return info;
-
-    const std::wstring base = L"https://github.com/" + std::wstring(kRepo) +
-                              L"/releases/download/v" + tag + L"/";
-    info.available = true;
-    info.version = tag;
-    info.page_url = L"https://github.com/" + std::wstring(kRepo) + L"/releases/tag/v" + tag;
-    info.exe_url = base + L"ClosetMusic.exe";
-    info.sha_url = base + L"ClosetMusic.exe.sha256";
+    accept_tag(response.location.substr(start + marker.size(),
+                                        end - start - marker.size()));
     return info;
+}
+
+bool IsNewerVersion(const std::wstring& candidate, const std::wstring& current) {
+    return IsNewer(candidate, current);
 }
 
 bool DownloadUpdate(const UpdateInfo& info, const std::wstring& destination,

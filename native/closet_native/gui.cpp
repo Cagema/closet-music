@@ -438,7 +438,7 @@ void DrawSidebar(AppState& app, const Layout& l) {
 
     Text(dc, L"0.5% оригинала · DSP", app.gfx.tiny, {kPad, 468, kPad + kSideW, 486}, kDim);
     std::wstring version = app.checking ? L"проверяю…" : (L"v" + std::wstring(kAppVersion));
-    if (!app.checking && !app.update_ready && !app.updating) version += L" · проверить";
+    if (!app.checking) version += L" · проверить";
     Text(dc, version, app.gfx.tiny, {kPad, 648, kPad + 180, 668},
          app.hover == 40 ? kInk : kDim);
 }
@@ -600,8 +600,7 @@ int HitTest(AppState& app, int x, int y) {
         if (InRect(x, y, l.presets[i])) return 10 + i;
     }
     if (InRect(x, y, l.slider)) return 30;
-    if (!app.update_ready && !app.updating &&
-        InRect(x, y, {kPad, 648, kPad + 180, 668})) {
+    if (!app.updating && InRect(x, y, {kPad, 648, kPad + 180, 668})) {
         return 40;
     }
     return 0;
@@ -701,7 +700,7 @@ void StartUpdate(AppState& app) {
 }
 
 void BeginUpdateCheck(HWND hwnd, AppState& app) {
-    if (app.checking || app.updating || app.update_ready) return;
+    if (app.checking || app.updating) return;
     app.checking = true;
     InvalidateRect(hwnd, nullptr, FALSE);
     std::thread([hwnd] {
@@ -765,7 +764,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             RefreshSources(*created);
             if (!created->gfx.Create(hwnd)) return -1;
             SetTimer(hwnd, TIMER_UI, 500, nullptr);
-            SetTimer(hwnd, TIMER_UPDATE, 30 * 60 * 1000, nullptr);
+            SetTimer(hwnd, TIMER_UPDATE, 5 * 60 * 1000, nullptr);
             SetTimer(hwnd, TIMER_CLEANUP, 5000, nullptr);
             BeginUpdateCheck(hwnd, *created);
             return 0;
@@ -876,8 +875,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             std::unique_ptr<UpdateInfo> info(reinterpret_cast<UpdateInfo*>(lparam));
             if (app && info) {
                 app->checking = false;
-                app->update_info = *info;
-                app->update_ready = true;
+                if (!app->update_ready ||
+                    IsNewerVersion(info->version, app->update_info.version)) {
+                    app->update_info = *info;
+                    app->update_ready = true;
+                }
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
