@@ -1,8 +1,10 @@
 #include "updater.h"
 
 #include <windows.h>
+#include <shobjidl.h>
 #include <winhttp.h>
 #include <bcrypt.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <cctype>
@@ -260,6 +262,128 @@ bool ReadFileBytes(const std::wstring& path, std::vector<unsigned char>& data,
     return true;
 }
 
+std::wstring EnvPath(const wchar_t* name) {
+    const DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
+    if (size == 0) return L"";
+    std::wstring value(size, L'\0');
+    const DWORD written = GetEnvironmentVariableW(name, value.data(), size);
+    if (written == 0 || written >= size) return L"";
+    value.resize(written);
+    return value;
+}
+
+bool UpdateShortcut(const std::wstring& path, const std::wstring& target) {
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    Microsoft::WRL::ComPtr<IShellLinkW> link;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(link.GetAddressOf())))) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IPersistFile> file;
+    if (FAILED(link.As(&file))) return false;
+    if (FAILED(file->Load(path.c_str(), STGM_READWRITE))) return false;
+    link->SetPath(target.c_str());
+    link->SetWorkingDirectory(
+        std::filesystem::path(target).parent_path().wstring().c_str());
+    link->SetIconLocation(target.c_str(), 0);
+    return SUCCEEDED(file->Save(path.c_str(), TRUE));
+}
+
+bool CreateShortcut(const std::wstring& path, const std::wstring& target) {
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+    Microsoft::WRL::ComPtr<IShellLinkW> link;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(link.GetAddressOf())))) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IPersistFile> file;
+    if (FAILED(link.As(&file))) return false;
+    link->SetPath(target.c_str());
+    link->SetWorkingDirectory(
+        std::filesystem::path(target).parent_path().wstring().c_str());
+    link->SetIconLocation(target.c_str(), 0);
+    link->SetDescription(L"Closet Music — музыка из соседней комнаты");
+    return SUCCEEDED(file->Save(path.c_str(), TRUE));
+}
+
+void UpdateShortcuts(const std::wstring& target) {
+    const std::wstring appdata = EnvPath(L"APPDATA");
+    const std::wstring profile = EnvPath(L"USERPROFILE");
+    if (appdata.empty() || profile.empty()) return;
+
+    const std::wstring start_dir =
+        appdata + L"\\Microsoft\\Windows\\Start Menu\\Programs\\Closet Music";
+    const std::wstring start_nested = start_dir + L"\\Closet Music.lnk";
+    const std::wstring start_flat =
+        appdata + L"\\Microsoft\\Windows\\Start Menu\\Programs\\Closet Music.lnk";
+    const std::wstring desktop = profile + L"\\Desktop\\Closet Music.lnk";
+    const std::wstring pinned =
+        appdata + L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\Closet Music.lnk";
+
+    bool start_updated = UpdateShortcut(start_nested, target);
+    start_updated = UpdateShortcut(start_flat, target) || start_updated;
+    UpdateShortcut(desktop, target);
+    UpdateShortcut(pinned, target);
+    if (!start_updated) CreateShortcut(start_nested, target);
+}
+
+bool ApplyUpdatePerUser(const std::wstring& downloaded, std::wstring& error) {
+    const std::wstring local = EnvPath(L"LOCALAPPDATA");
+    if (local.empty()) {
+        error = L"Не удалось определить LOCALAPPDATA";
+        return false;
+    }
+
+    const std::filesystem::path dir =
+        std::filesystem::path(local) / L"Programs" / L"Closet Music";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        error = L"Не удалось создать пользовательскую папку приложения";
+        return false;
+    }
+
+    const std::wstring unique =
+        std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+    const std::wstring staging = (dir / (L"ClosetMusic.new-" + unique + L".exe")).wstring();
+    if (!CopyFileW(downloaded.c_str(), staging.c_str(), FALSE)) {
+        error = LastErrorText(L"Не удалось скопировать обновление");
+        return false;
+    }
+    DeleteFileW(downloaded.c_str());
+
+    std::wstring target = (dir / L"ClosetMusic.exe").wstring();
+    if (!MoveFileExW(staging.c_str(), target.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+        target = (dir / (L"ClosetMusic-" + unique + L".exe")).wstring();
+        if (!MoveFileExW(staging.c_str(), target.c_str(), MOVEFILE_COPY_ALLOWED)) {
+            DeleteFileW(staging.c_str());
+            error = LastErrorText(L"Не удалось установить обновление в пользовательскую папку");
+            return false;
+        }
+    }
+
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    UpdateShortcuts(target);
+    if (SUCCEEDED(com)) CoUninitialize();
+
+    std::wstring command = L"\"" + target + L"\" --updated";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    const std::wstring directory = dir.wstring();
+    if (!CreateProcessW(target.c_str(), command.data(), nullptr, nullptr, FALSE,
+                        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, nullptr,
+                        directory.c_str(), &startup, &process)) {
+        error = LastErrorText(L"Обновление установлено, но не удалось перезапустить");
+        return false;
+    }
+    if (process.hProcess) CloseHandle(process.hProcess);
+    if (process.hThread) CloseHandle(process.hThread);
+    return true;
+}
+
 }  // namespace
 
 std::wstring CurrentExePath() {
@@ -408,6 +532,9 @@ bool ApplyUpdate(const std::wstring& downloaded, std::wstring& error) {
         Sleep(100);
     }
     if (!renamed) {
+        if (last_error == ERROR_ACCESS_DENIED || last_error == ERROR_SHARING_VIOLATION) {
+            if (ApplyUpdatePerUser(downloaded, error)) return true;
+        }
         wchar_t text[160];
         swprintf_s(text, L"Не удалось переименовать текущий exe: 0x%08X", last_error);
         error = text;
@@ -418,7 +545,11 @@ bool ApplyUpdate(const std::wstring& downloaded, std::wstring& error) {
     }
     if (!MoveFileExW(downloaded.c_str(), exe.c_str(),
                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+        const DWORD replace_error = GetLastError();
         MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING);
+        if (replace_error == ERROR_ACCESS_DENIED || replace_error == ERROR_SHARING_VIOLATION) {
+            if (ApplyUpdatePerUser(downloaded, error)) return true;
+        }
         error = LastErrorText(L"Не удалось заменить exe");
         return false;
     }

@@ -12,7 +12,7 @@
 #define AppUrl "https://github.com/Cagema/closet-music"
 
 [Setup]
-AppId={{B7C4E2A1-9F3D-4E5A-8C11-6D2F0A7B9E31}
+AppId={{B7C4E2A1-9F3D-4E5A-8C11-6D2F0A7B9E32}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
@@ -20,11 +20,11 @@ AppPublisher={#AppPublisher}
 AppPublisherURL={#AppUrl}
 AppSupportURL={#AppUrl}
 AppUpdatesURL={#AppUrl}/releases/latest
-DefaultDirName={autopf}\{#AppName}
+DefaultDirName={localappdata}\Programs\Closet Music
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+UsePreviousAppDir=no
 OutputDir=..\dist
 OutputBaseFilename=ClosetMusicSetup
 SetupIconFile=..\assets\icon.ico
