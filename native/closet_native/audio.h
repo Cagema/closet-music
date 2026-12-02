@@ -17,6 +17,11 @@ class ProcessCapture;
 class WasapiRender;
 class SampleRing;
 
+enum class CaptureMode {
+    Process = 0,  // WASAPI process loopback + 0.5% source volume
+    Cable = 1,    // route the player to CABLE Input + process loopback
+};
+
 class NativeEngine {
 public:
     NativeEngine();
@@ -26,7 +31,7 @@ public:
     NativeEngine& operator=(const NativeEngine&) = delete;
 
     bool Start(DWORD pid, const std::wstring& process_name, int preset_id,
-               float level_db, std::wstring& error);
+               float level_db, CaptureMode mode, std::wstring& error);
     void Stop();
     void Update(int preset_id, float level_db);
 
@@ -38,6 +43,8 @@ public:
     std::wstring process_name() const { return process_name_; }
     std::wstring error() const { return error_; }
     int sample_rate() const { return sample_rate_; }
+    CaptureMode mode() const { return mode_; }
+    std::wstring cable_name() const { return cable_name_; }
 
 private:
     void CaptureBlock(const float* data, UINT32 frames);
@@ -65,4 +72,10 @@ private:
     DWORD pid_ = 0;
     float restore_volume_ = 1.0f;
     bool ducked_ = false;
+
+    CaptureMode mode_ = CaptureMode::Process;
+    std::wstring cable_id_;
+    std::wstring cable_name_;
+    std::wstring previous_route_;
+    bool routed_ = false;
 };

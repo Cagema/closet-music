@@ -1,6 +1,9 @@
 #include "sessions.h"
 
 #include <functiondiscoverykeys_devpkey.h>
+#include <inspectable.h>
+#include <roapi.h>
+#include <winstring.h>
 
 #include <algorithm>
 #include <cwctype>
@@ -53,6 +56,135 @@ std::wstring StatePath() {
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     return (dir / L"native_duck.txt").wstring();
+}
+
+std::wstring RouteStatePath() {
+    std::filesystem::path dir = LocalAppDataPath();
+    dir /= L"ClosetMusic";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return (dir / L"native_route.txt").wstring();
+}
+
+// Undocumented, but this is the same WinRT factory used by the Windows
+// "App volume and device preferences" page, EarTrumpet and SoundSwitch. Only
+// the vtable slots that assign a per-app endpoint are declared.
+struct __declspec(uuid("ab3d4648-e242-459f-b02f-541c70306324"))
+IAudioPolicyConfigFactory : IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE Reserved00() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved01() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved02() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved03() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved04() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved05() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved06() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved07() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved08() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved09() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved10() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved11() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved12() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved13() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved14() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved15() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved16() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved17() = 0;
+    virtual HRESULT STDMETHODCALLTYPE Reserved18() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetPersistedDefaultAudioEndpoint(
+        UINT32 process_id, int flow, int role, HSTRING device_id) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPersistedDefaultAudioEndpoint(
+        UINT32 process_id, int flow, int role, HSTRING* device_id) = 0;
+    virtual HRESULT STDMETHODCALLTYPE ClearAllPersistedApplicationDefaultEndpoints() = 0;
+};
+
+constexpr wchar_t kDevicePrefix[] = L"\\\\?\\SWD#MMDEVAPI#";
+constexpr wchar_t kRenderSuffix[] = L"#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+
+std::wstring PackDeviceId(const std::wstring& id) {
+    if (id.find(L"SWD#MMDEVAPI#") != std::wstring::npos) return id;
+    return std::wstring(kDevicePrefix) + id + kRenderSuffix;
+}
+
+std::wstring UnpackDeviceId(const std::wstring& packed) {
+    std::wstring id = packed;
+    const std::wstring marker = L"SWD#MMDEVAPI#";
+    const size_t prefix = id.find(marker);
+    if (prefix != std::wstring::npos) id.erase(0, prefix + marker.size());
+    const size_t suffix = id.find(L"#{e6327cad");
+    if (suffix != std::wstring::npos) id.erase(suffix);
+    return id;
+}
+
+ComPtr<IAudioPolicyConfigFactory> PolicyFactory() {
+    constexpr wchar_t kClassName[] = L"Windows.Media.Internal.AudioPolicyConfig";
+    // The vtable is the same on all supported builds; only the IID changed.
+    static const GUID kFactoryIids[] = {
+        {0xab3d4648, 0xe242, 0x459f,
+         {0xb0, 0x2f, 0x54, 0x1c, 0x70, 0x30, 0x63, 0x24}},  // 21H2+
+        {0x2a59116d, 0x6c4f, 0x45e0,
+         {0xa7, 0x4f, 0x70, 0x7e, 0x3f, 0xef, 0x92, 0x58}},  // pre-21H2
+        {0x32aa8e18, 0x6496, 0x4e24,
+         {0x9f, 0x94, 0xb8, 0x00, 0xe7, 0xec, 0xcc, 0x45}},  // 10.0.16299
+    };
+
+    HSTRING class_id = nullptr;
+    if (FAILED(WindowsCreateString(kClassName, static_cast<UINT32>(std::size(kClassName) - 1),
+                                   &class_id))) {
+        return nullptr;
+    }
+    ComPtr<IAudioPolicyConfigFactory> result;
+    for (const GUID& iid : kFactoryIids) {
+        IUnknown* raw = nullptr;
+        const HRESULT hr = RoGetActivationFactory(
+            class_id, iid, reinterpret_cast<void**>(&raw));
+        if (SUCCEEDED(hr) && raw) {
+            result.Attach(reinterpret_cast<IAudioPolicyConfigFactory*>(raw));
+            break;
+        }
+    }
+    WindowsDeleteString(class_id);
+    return result;
+}
+
+HRESULT ApplyEndpoint(DWORD pid, const std::wstring& device_id) {
+    ComPtr<IAudioPolicyConfigFactory> factory = PolicyFactory();
+    if (!factory) return E_NOINTERFACE;
+
+    HSTRING hdevice = nullptr;
+    if (!device_id.empty()) {
+        if (FAILED(WindowsCreateString(device_id.c_str(),
+                                       static_cast<UINT32>(device_id.size()), &hdevice))) {
+            return E_INVALIDARG;
+        }
+    }
+
+    HRESULT first_failure = S_OK;
+    bool any_success = false;
+    for (int role = 0; role < 3; ++role) {
+        const HRESULT hr =
+            factory->SetPersistedDefaultAudioEndpoint(pid, 0, role, hdevice);
+        if (SUCCEEDED(hr)) {
+            any_success = true;
+        } else if (first_failure == S_OK) {
+            first_failure = hr;
+        }
+    }
+    if (hdevice) WindowsDeleteString(hdevice);
+    return any_success ? S_OK : first_failure;
+}
+
+std::wstring EndpointFriendlyName(const ComPtr<IMMDevice>& device) {
+    ComPtr<IPropertyStore> store;
+    if (FAILED(device->OpenPropertyStore(STGM_READ, store.GetAddressOf()))) return L"";
+    PROPVARIANT value;
+    PropVariantInit(&value);
+    std::wstring name;
+    if (SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName, &value)) &&
+        value.vt == VT_LPWSTR && value.pwszVal) {
+        name = value.pwszVal;
+    }
+    PropVariantClear(&value);
+    return name;
 }
 
 bool IsProcessAlive(DWORD pid) {
@@ -182,17 +314,108 @@ bool SetSessionVolume(const AudioSession& session, float volume) {
 std::wstring DefaultOutputName() {
     ComPtr<IMMDevice> device = DefaultRenderDevice();
     if (!device) return L"";
-    ComPtr<IPropertyStore> store;
-    if (FAILED(device->OpenPropertyStore(STGM_READ, store.GetAddressOf()))) return L"";
-    PROPVARIANT value;
-    PropVariantInit(&value);
-    std::wstring name;
-    if (SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName, &value)) &&
-        value.vt == VT_LPWSTR && value.pwszVal) {
-        name = value.pwszVal;
+    return EndpointFriendlyName(device);
+}
+
+std::vector<AudioEndpoint> ListRenderEndpoints() {
+    std::vector<AudioEndpoint> result;
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                IID_PPV_ARGS(enumerator.GetAddressOf())))) {
+        return result;
     }
-    PropVariantClear(&value);
-    return name;
+    ComPtr<IMMDeviceCollection> collection;
+    if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE,
+                                              collection.GetAddressOf()))) {
+        return result;
+    }
+    UINT count = 0;
+    if (FAILED(collection->GetCount(&count))) return result;
+    for (UINT i = 0; i < count; ++i) {
+        ComPtr<IMMDevice> device;
+        if (FAILED(collection->Item(i, device.GetAddressOf()))) continue;
+        LPWSTR raw_id = nullptr;
+        if (FAILED(device->GetId(&raw_id)) || !raw_id) continue;
+        AudioEndpoint endpoint;
+        endpoint.id = raw_id;
+        CoTaskMemFree(raw_id);
+        endpoint.name = EndpointFriendlyName(device);
+        result.push_back(std::move(endpoint));
+    }
+    return result;
+}
+
+bool FindVirtualCable(AudioEndpoint& endpoint) {
+    const auto devices = ListRenderEndpoints();
+    const AudioEndpoint* fallback = nullptr;
+    for (const auto& device : devices) {
+        const std::wstring lower = Lower(device.name);
+        if (lower.find(L"cable input") != std::wstring::npos ||
+            (lower.find(L"cable") != std::wstring::npos &&
+             lower.find(L"input") != std::wstring::npos)) {
+            if (lower.find(L"16ch") != std::wstring::npos) {
+                if (!fallback) fallback = &device;
+                continue;
+            }
+            endpoint = device;
+            return true;
+        }
+    }
+    if (fallback) {
+        endpoint = *fallback;
+        return true;
+    }
+    return false;
+}
+
+bool GetProcessDefaultEndpoint(DWORD pid, std::wstring& device_id) {
+    device_id.clear();
+    ComPtr<IAudioPolicyConfigFactory> factory = PolicyFactory();
+    if (!factory) return false;
+    for (int role : {1, 0, 2}) {
+        HSTRING value = nullptr;
+        const HRESULT hr =
+            factory->GetPersistedDefaultAudioEndpoint(pid, 0, role, &value);
+        if (SUCCEEDED(hr) && value) {
+            UINT32 length = 0;
+            const wchar_t* raw = WindowsGetStringRawBuffer(value, &length);
+            if (raw && length > 0) {
+                device_id = UnpackDeviceId(std::wstring(raw, length));
+            }
+            WindowsDeleteString(value);
+            if (!device_id.empty()) return true;
+        } else if (value) {
+            WindowsDeleteString(value);
+        }
+    }
+    return false;
+}
+
+bool SetProcessDefaultEndpoint(DWORD pid, const std::wstring& device_id,
+                               std::wstring& error) {
+    if (device_id.empty()) {
+        error = L"Пустой идентификатор устройства";
+        return false;
+    }
+    const HRESULT hr = ApplyEndpoint(pid, PackDeviceId(device_id));
+    if (FAILED(hr)) {
+        wchar_t text[160];
+        swprintf_s(text, L"Не удалось перевести плеер на кабель: 0x%08X", hr);
+        error = text;
+        return false;
+    }
+    return true;
+}
+
+bool ClearProcessDefaultEndpoint(DWORD pid, std::wstring& error) {
+    const HRESULT hr = ApplyEndpoint(pid, L"");
+    if (FAILED(hr)) {
+        wchar_t text[160];
+        swprintf_s(text, L"Не удалось вернуть плеер на динамики: 0x%08X", hr);
+        error = text;
+        return false;
+    }
+    return true;
 }
 
 bool RecoverDuckedVolume() {
@@ -245,6 +468,84 @@ void ClearDuckState() {
 
 bool DuckStateExists() {
     return GetFileAttributesW(StatePath().c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool RouteStateExists() {
+    return GetFileAttributesW(RouteStatePath().c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+void SaveRouteState(const std::wstring& process_name, DWORD pid,
+                    const std::wstring& previous_device, DWORD owner_pid) {
+    std::wofstream out(RouteStatePath().c_str(), std::ios::trunc);
+    if (!out) return;
+    out << process_name << L"\n"
+        << pid << L"\n"
+        << owner_pid << L"\n"
+        << (previous_device.empty() ? L"-" : previous_device) << L"\n";
+}
+
+void ClearRouteState() {
+    std::error_code ec;
+    std::filesystem::remove(RouteStatePath(), ec);
+}
+
+bool RecoverRoutedEndpoint() {
+    const std::wstring path = RouteStatePath();
+    std::wifstream in(path.c_str());
+    if (!in) return false;
+
+    std::wstring name;
+    DWORD pid = 0;
+    DWORD owner_pid = 0;
+    std::wstring previous;
+    std::getline(in, name);
+    in >> pid;
+    in >> owner_pid;
+    in >> previous;
+    in.close();
+    if (previous == L"-") previous.clear();
+
+    if (name.empty() && pid == 0) {
+        ClearRouteState();
+        return false;
+    }
+    if (owner_pid != 0 && IsProcessAlive(owner_pid)) return false;
+
+    std::vector<DWORD> targets;
+    // The routed process may no longer appear on the default render device, so
+    // always try the remembered PID first; the policy API knows the app's
+    // persisted record on the cable endpoint.
+    if (pid != 0 && IsProcessAlive(pid)) {
+        const std::wstring live_name = ProcessName(pid);
+        if (name.empty() || Lower(live_name) == Lower(name)) {
+            targets.push_back(pid);
+        }
+    }
+    for (const auto& session : FindAudioSessions(pid, L"")) {
+        if (std::find(targets.begin(), targets.end(), session.pid) == targets.end()) {
+            targets.push_back(session.pid);
+        }
+    }
+    if (!name.empty()) {
+        for (const auto& session : FindAudioSessions(0, name)) {
+            if (std::find(targets.begin(), targets.end(), session.pid) == targets.end()) {
+                targets.push_back(session.pid);
+            }
+        }
+    }
+    if (targets.empty()) return false;
+
+    bool restored = false;
+    for (DWORD target : targets) {
+        std::wstring error;
+        if (previous.empty()) {
+            if (ClearProcessDefaultEndpoint(target, error)) restored = true;
+        } else {
+            if (SetProcessDefaultEndpoint(target, previous, error)) restored = true;
+        }
+    }
+    if (restored) ClearRouteState();
+    return restored;
 }
 
 bool StartDuckWatchdog() {

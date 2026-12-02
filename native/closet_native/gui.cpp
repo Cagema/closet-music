@@ -211,6 +211,9 @@ struct AppState {
     int selected = -1;
     int preset = 4;
     int level = 0;
+    int mode = 0;  // 0 = process loopback, 1 = virtual cable
+    bool cable_available = false;
+    std::wstring cable_name;
     bool dropdown = false;
     bool dragging = false;
     bool updating = false;
@@ -218,6 +221,7 @@ struct AppState {
     bool checking = false;
     UpdateInfo update_info;
     int hover = 0;
+    int ui_tick = 0;
     std::wstring output_name;
 };
 
@@ -243,6 +247,8 @@ void LoadSettings(AppState& app) {
     if (preset >= 0 && preset <= 4) app.preset = preset;
     GetPrivateProfileStringW(L"ui", L"level_db", L"0", value, 32, path.c_str());
     app.level = std::clamp(_wtoi(value), kLevelMin, kLevelMax);
+    GetPrivateProfileStringW(L"ui", L"mode", L"0", value, 32, path.c_str());
+    app.mode = _wtoi(value) == 1 ? 1 : 0;
 }
 
 void SaveSettings(const AppState& app) {
@@ -250,14 +256,17 @@ void SaveSettings(const AppState& app) {
     if (path.empty()) return;
     const std::wstring preset = std::to_wstring(app.preset);
     const std::wstring level = std::to_wstring(app.level);
+    const std::wstring mode = std::to_wstring(app.mode);
     WritePrivateProfileStringW(L"ui", L"preset", preset.c_str(), path.c_str());
     WritePrivateProfileStringW(L"ui", L"level_db", level.c_str(), path.c_str());
+    WritePrivateProfileStringW(L"ui", L"mode", mode.c_str(), path.c_str());
 }
 
 struct Layout {
     RECT source;
     RECT refresh;
     RECT presets[5];
+    RECT modes[2];
     RECT slider;
     RECT play;
     RECT update;
@@ -272,7 +281,10 @@ Layout MakeLayout() {
         const int y = 178 + i * 39;
         r.presets[i] = {kPad, y, kPad + kSideW, y + 34};
     }
-    r.slider = {kPad, 424, kPad + kSideW, 450};
+    const int half = (kSideW - 8) / 2;
+    r.modes[0] = {kPad, 406, kPad + half, 438};
+    r.modes[1] = {kPad + half + 8, 406, kPad + kSideW, 438};
+    r.slider = {kPad, 470, kPad + kSideW, 498};
     r.play = {kRightX, 506, kRightX + 168, 550};
     r.update = {kWindowW - 220, kWindowH - 52, kWindowW - kPad, kWindowH - 20};
     r.wall = {kRightX, 58, kWindowW - kPad, 488};
@@ -459,7 +471,19 @@ void DrawSidebar(AppState& app, const Layout& l) {
         }
     }
 
-    Text(dc, L"ГРОМКОСТЬ", app.gfx.label, {kPad, 394, kPad + 120, 410}, kDim);
+    Text(dc, L"СПОСОБ", app.gfx.label, {kPad, 388, kPad + 120, 404}, kDim);
+    for (int i = 0; i < 2; ++i) {
+        const bool active = app.mode == i;
+        const bool hovered = app.hover == 50 + i;
+        Round(dc, l.modes[i], 14, active ? app.gfx.amber_soft
+                                         : (hovered ? app.gfx.hover : app.gfx.panel),
+              active ? app.gfx.amber_pen : app.gfx.line_pen);
+        Text(dc, i == 0 ? L"Перехват" : L"Кабель", app.gfx.chip, l.modes[i],
+             active ? kAmber : kMuted,
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+
+    Text(dc, L"ГРОМКОСТЬ", app.gfx.label, {kPad, 452, kPad + 120, 468}, kDim);
     wchar_t level[32];
     if (app.level > 0) {
         swprintf_s(level, L"+%d дБ", app.level);
@@ -467,10 +491,10 @@ void DrawSidebar(AppState& app, const Layout& l) {
         swprintf_s(level, L"%d дБ", app.level);
     }
     Text(dc, level, app.gfx.small_text,
-         {kPad + kSideW - 100, 392, kPad + kSideW, 410}, kInk,
+         {kPad + kSideW - 100, 450, kPad + kSideW, 468}, kInk,
          DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
 
-    const int track_y = 431;
+    const int track_y = 484;
     const int zero_x = kPad + (0 - kLevelMin) * kSideW / (kLevelMax - kLevelMin);
     const int knob_x = kPad + (app.level - kLevelMin) * kSideW / (kLevelMax - kLevelMin);
     Line(dc, kPad, track_y, kPad + kSideW, track_y, app.gfx.muted_pen);
@@ -484,7 +508,20 @@ void DrawSidebar(AppState& app, const Layout& l) {
     Ellipse(dc, knob_x - 6, track_y - 6, knob_x + 6, track_y + 6);
     SelectObject(dc, old);
 
-    Text(dc, L"0.5% оригинала · DSP", app.gfx.tiny, {kPad, 468, kPad + kSideW, 486}, kDim);
+    if (app.mode == 1) {
+        if (!app.cable_available) {
+            Text(dc, L"VB-Cable не найден · установить", app.gfx.tiny,
+                 {kPad, 500, kPad + kSideW, 516}, kAmber,
+                 DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        } else {
+            Text(dc, L"CABLE Input · DSP", app.gfx.tiny,
+                 {kPad, 500, kPad + kSideW, 516}, kDim,
+                 DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+        }
+    } else {
+        Text(dc, L"0.5% оригинала · DSP", app.gfx.tiny,
+             {kPad, 500, kPad + kSideW, 516}, kDim);
+    }
     std::wstring version = app.checking ? L"проверяю…" : (L"v" + std::wstring(kAppVersion));
     if (!app.checking) version += L" · проверить";
     Text(dc, version, app.gfx.tiny, {kPad, 648, kPad + 180, 668},
@@ -519,7 +556,11 @@ void DrawWall(AppState& app, const Layout& l) {
 
     const int chip_y = l.wall.top + 188;
     struct Chip { const wchar_t* text; int width; };
-    const Chip chips[] = {{L"0.5% оригинала", 112}, {L"-46 дБ", 64}, {L"без кабеля", 88}};
+    const Chip process_chips[] = {
+        {L"0.5% оригинала", 112}, {L"−46 дБ", 64}, {L"без кабеля", 88}};
+    const Chip cable_chips[] = {
+        {L"через кабель", 104}, {L"0% утечки", 84}, {L"авто", 52}};
+    const Chip* chips = app.mode == 1 ? cable_chips : process_chips;
     int chip_x = l.wall.left + 26;
     for (int i = 0; i < 3; ++i) {
         RECT r{chip_x, chip_y, chip_x + chips[i].width, chip_y + 23};
@@ -647,6 +688,13 @@ int HitTest(AppState& app, int x, int y) {
     for (int i = 0; i < 5; ++i) {
         if (InRect(x, y, l.presets[i])) return 10 + i;
     }
+    for (int i = 0; i < 2; ++i) {
+        if (InRect(x, y, l.modes[i])) return 50 + i;
+    }
+    if (app.mode == 1 && !app.cable_available &&
+        InRect(x, y, {kPad, 500, kPad + kSideW, 518})) {
+        return 52;
+    }
     if (InRect(x, y, l.slider)) return 30;
     if (!app.updating && InRect(x, y, {kPad, 648, kPad + 180, 668})) {
         return 40;
@@ -658,7 +706,22 @@ void RefreshSources(AppState& app) {
     const DWORD previous = (app.selected >= 0 && app.selected < static_cast<int>(app.sessions.size()))
                                ? app.sessions[app.selected].pid
                                : 0;
+    AudioSession previous_session;
+    const bool had_previous =
+        previous != 0 && app.selected >= 0 &&
+        app.selected < static_cast<int>(app.sessions.size());
+    if (had_previous) previous_session = app.sessions[app.selected];
+
     app.sessions = ListAudioSessions();
+    // While the cable mode is active the player's session lives on CABLE
+    // Input, not on the default speakers. Keep it in the list so the UI does
+    // not lose the selected source when the user refreshes.
+    if (had_previous && app.engine.running()) {
+        const bool found = std::any_of(
+            app.sessions.begin(), app.sessions.end(),
+            [previous](const AudioSession& s) { return s.pid == previous; });
+        if (!found) app.sessions.insert(app.sessions.begin(), previous_session);
+    }
     app.selected = app.sessions.empty() ? -1 : 0;
     for (int i = 0; i < static_cast<int>(app.sessions.size()); ++i) {
         if (app.sessions[i].pid == previous) {
@@ -675,15 +738,69 @@ void UpdateLevel(AppState& app, int x) {
     if (app.engine.running()) app.engine.Update(app.preset, static_cast<float>(app.level));
 }
 
+void RefreshCableAvailability(AppState& app) {
+    AudioEndpoint endpoint;
+    app.cable_available = FindVirtualCable(endpoint);
+    app.cable_name = app.cable_available ? endpoint.name : L"";
+}
+
+void StartEngine(AppState& app);
+
+void OpenCablePage() {
+    ShellExecuteW(nullptr, L"open", L"https://vb-audio.com/Cable/", nullptr, nullptr,
+                  SW_SHOWNORMAL);
+}
+
+bool OfferCableInstall(HWND hwnd) {
+    const int answer = MessageBoxW(
+        hwnd,
+        L"Виртуальный кабель VB-Cable не установлен.\n\n"
+        L"Открыть официальный сайт VB-Audio? После установки перезапустите "
+        L"Closet Music.\n\n"
+        L"Без кабеля можно пользоваться способом «Перехват».",
+        L"Closet Music", MB_YESNO | MB_ICONINFORMATION);
+    if (answer != IDYES) return false;
+    OpenCablePage();
+    return true;
+}
+
+void SwitchMode(AppState& app, int mode) {
+    if (mode == app.mode) return;
+    if (mode == 1) {
+        RefreshCableAvailability(app);
+        if (!app.cable_available) {
+            OfferCableInstall(app.hwnd);
+            InvalidateRect(app.hwnd, nullptr, FALSE);
+            return;
+        }
+    }
+    const bool was_running = app.engine.running();
+    if (was_running) app.engine.Stop();
+    app.mode = mode;
+    SaveSettings(app);
+    if (was_running) StartEngine(app);
+    InvalidateRect(app.hwnd, nullptr, FALSE);
+}
+
 void StartEngine(AppState& app) {
     if (app.selected < 0 || app.selected >= static_cast<int>(app.sessions.size())) {
         MessageBoxW(app.hwnd, L"Включи музыку в плеере и нажми ↻.", L"Closet Music",
                     MB_OK | MB_ICONINFORMATION);
         return;
     }
+    if (app.mode == 1) {
+        RefreshCableAvailability(app);
+        if (!app.cable_available) {
+            OfferCableInstall(app.hwnd);
+            return;
+        }
+    }
     std::wstring error;
     const AudioSession& session = app.sessions[app.selected];
-    if (!app.engine.Start(session.pid, L"", app.preset, static_cast<float>(app.level), error)) {
+    const CaptureMode mode =
+        app.mode == 1 ? CaptureMode::Cable : CaptureMode::Process;
+    if (!app.engine.Start(session.pid, L"", app.preset, static_cast<float>(app.level),
+                          mode, error)) {
         std::wstring message = L"Не удалось включить:\n\n" + error;
         MessageBoxW(app.hwnd, message.c_str(), L"Closet Music", MB_OK | MB_ICONERROR);
         return;
@@ -812,6 +929,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             LoadSettings(*created);
             created->output_name = DefaultOutputName();
             RefreshSources(*created);
+            RefreshCableAvailability(*created);
             if (!created->gfx.Create(hwnd)) return -1;
             SetTimer(hwnd, TIMER_UI, 500, nullptr);
             SetTimer(hwnd, TIMER_UPDATE, 5 * 60 * 1000, nullptr);
@@ -885,6 +1003,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
                 }
                 SaveSettings(*app);
                 InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (hit == 50 || hit == 51) {
+                SwitchMode(*app, hit - 50);
+            } else if (hit == 52) {
+                OpenCablePage();
             } else if (hit == 30) {
                 app->dragging = true;
                 UpdateLevel(*app, x);
@@ -915,8 +1037,15 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             return 0;
         }
         case WM_TIMER: {
-            if (app && wparam == TIMER_UI && app->engine.running()) {
-                InvalidateRect(hwnd, nullptr, FALSE);
+            if (app && wparam == TIMER_UI) {
+                if (app->engine.running()) {
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                ++app->ui_tick;
+                if (app->ui_tick % 10 == 0 && !app->engine.running() &&
+                    RouteStateExists()) {
+                    RecoverRoutedEndpoint();
+                }
             } else if (app && wparam == TIMER_UPDATE) {
                 BeginUpdateCheck(hwnd, *app);
             } else if (wparam == TIMER_CLEANUP) {
@@ -996,6 +1125,7 @@ int RunGui(HINSTANCE instance) {
         return 0;
     }
     RecoverDuckedVolume();
+    RecoverRoutedEndpoint();
 
     WNDCLASSEXW cls{};
     cls.cbSize = sizeof(cls);

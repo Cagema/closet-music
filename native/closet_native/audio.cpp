@@ -420,8 +420,9 @@ NativeEngine::NativeEngine() = default;
 NativeEngine::~NativeEngine() { Stop(); }
 
 bool NativeEngine::Start(DWORD pid, const std::wstring& process_name, int preset_id,
-                         float level_db, std::wstring& error) {
+                         float level_db, CaptureMode mode, std::wstring& error) {
     Stop();
+    mode_ = mode;
     error_.clear();
     process_name_ = process_name;
     pid_ = pid;
@@ -429,6 +430,10 @@ bool NativeEngine::Start(DWORD pid, const std::wstring& process_name, int preset
     captured_frames_.store(0);
     processed_blocks_.store(0);
     pending_.clear();
+    cable_id_.clear();
+    cable_name_.clear();
+    previous_route_.clear();
+    routed_ = false;
 
     sessions_ = FindAudioSessions(pid, process_name);
     if (sessions_.empty()) {
@@ -437,23 +442,47 @@ bool NativeEngine::Start(DWORD pid, const std::wstring& process_name, int preset
     }
     if (process_name_.empty()) process_name_ = sessions_.front().name;
 
-    restore_volume_ = 0.0f;
-    for (const auto& session : sessions_) {
-        restore_volume_ = std::max(restore_volume_, session.volume);
-    }
-    if (restore_volume_ <= 0.02f) restore_volume_ = 1.0f;
-    SaveDuckState(process_name_, restore_volume_, GetCurrentProcessId());
+    if (mode_ == CaptureMode::Cable) {
+        AudioEndpoint cable;
+        if (!FindVirtualCable(cable)) {
+            error = L"Виртуальный кабель VB-Cable не найден.\n\n"
+                    L"Установите его с официального сайта vb-audio.com/Cable "
+                    L"или выберите способ «Перехват».";
+            return false;
+        }
+        cable_id_ = cable.id;
+        cable_name_ = cable.name;
+        GetProcessDefaultEndpoint(pid_, previous_route_);
+        // If a previous run left the app on the cable, restoring that endpoint
+        // would leave it silent; treat it as "no override" and clear on stop.
+        if (previous_route_ == cable_id_) previous_route_.clear();
+        SaveRouteState(process_name_, pid_, previous_route_, GetCurrentProcessId());
+        if (!SetProcessDefaultEndpoint(pid_, cable_id_, error)) {
+            ClearRouteState();
+            cable_id_.clear();
+            cable_name_.clear();
+            return false;
+        }
+        routed_ = true;
+    } else {
+        restore_volume_ = 0.0f;
+        for (const auto& session : sessions_) {
+            restore_volume_ = std::max(restore_volume_, session.volume);
+        }
+        if (restore_volume_ <= 0.02f) restore_volume_ = 1.0f;
+        SaveDuckState(process_name_, restore_volume_, GetCurrentProcessId());
 
-    int ducked = 0;
-    for (const auto& session : sessions_) {
-        if (SetSessionVolume(session, kDuckVolume)) ++ducked;
+        int ducked = 0;
+        for (const auto& session : sessions_) {
+            if (SetSessionVolume(session, kDuckVolume)) ++ducked;
+        }
+        if (ducked == 0) {
+            ClearDuckState();
+            error = L"Не удалось приглушить аудиосессию";
+            return false;
+        }
+        ducked_ = true;
     }
-    if (ducked == 0) {
-        ClearDuckState();
-        error = L"Не удалось приглушить аудиосессию";
-        return false;
-    }
-    ducked_ = true;
     StartDuckWatchdog();
 
     ring_ = std::make_unique<SampleRing>(16384);
@@ -468,7 +497,7 @@ bool NativeEngine::Start(DWORD pid, const std::wstring& process_name, int preset
 
     dsp_ = std::make_unique<closet::StreamRoomDsp>(
         sample_rate_, 2, static_cast<closet::PresetId>(preset_id));
-    dsp_->set_input_gain_db(kDuckCompensationDb);
+    dsp_->set_input_gain_db(mode_ == CaptureMode::Cable ? 0.0f : kDuckCompensationDb);
     dsp_->set_params({static_cast<closet::PresetId>(preset_id), level_db,
                       true, true});
 
@@ -514,6 +543,24 @@ void NativeEngine::Stop() {
         ducked_ = false;
     }
 
+    if (routed_) {
+        std::wstring error;
+        bool restored = false;
+        if (previous_route_.empty()) {
+            restored = ClearProcessDefaultEndpoint(pid_, error);
+        } else {
+            restored = SetProcessDefaultEndpoint(pid_, previous_route_, error);
+        }
+        if (restored) {
+            ClearRouteState();
+        } else {
+            // The player may already be gone. Let the next launch or the
+            // watchdog retry instead of leaving this process as the owner.
+            SaveRouteState(process_name_, pid_, previous_route_, 0);
+        }
+        routed_ = false;
+    }
+
     {
         std::lock_guard<std::mutex> lock(dsp_mutex_);
         dsp_.reset();
@@ -521,6 +568,9 @@ void NativeEngine::Stop() {
     ring_.reset();
     sessions_.clear();
     pending_.clear();
+    cable_id_.clear();
+    cable_name_.clear();
+    previous_route_.clear();
 }
 
 void NativeEngine::Update(int preset_id, float level_db) {
@@ -554,21 +604,34 @@ void NativeEngine::CaptureBlock(const float* data, UINT32 frames) {
 }
 
 void NativeEngine::Watchdog() {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     int tick = 0;
     while (!stop_) {
         ++tick;
-        if (tick % 8 == 0) {
-            auto fresh = FindAudioSessions(pid_, process_name_);
-            if (!fresh.empty()) sessions_ = std::move(fresh);
-        }
-        for (const auto& session : sessions_) {
-            if (!session.volume_iface) continue;
-            float volume = 1.0f;
-            if (SUCCEEDED(session.volume_iface->GetMasterVolume(&volume)) &&
-                std::abs(volume - kDuckVolume) > 0.001f) {
-                SetSessionVolume(session, kDuckVolume);
+        if (mode_ == CaptureMode::Cable) {
+            if (tick % 8 == 0 && routed_ && !cable_id_.empty()) {
+                std::wstring current;
+                if (!GetProcessDefaultEndpoint(pid_, current) ||
+                    current != cable_id_) {
+                    std::wstring ignored;
+                    SetProcessDefaultEndpoint(pid_, cable_id_, ignored);
+                }
+            }
+        } else {
+            if (tick % 8 == 0) {
+                auto fresh = FindAudioSessions(pid_, process_name_);
+                if (!fresh.empty()) sessions_ = std::move(fresh);
+            }
+            for (const auto& session : sessions_) {
+                if (!session.volume_iface) continue;
+                float volume = 1.0f;
+                if (SUCCEEDED(session.volume_iface->GetMasterVolume(&volume)) &&
+                    std::abs(volume - kDuckVolume) > 0.001f) {
+                    SetSessionVolume(session, kDuckVolume);
+                }
             }
         }
         for (int i = 0; i < 10 && !stop_; ++i) Sleep(50);
     }
+    if (SUCCEEDED(com)) CoUninitialize();
 }

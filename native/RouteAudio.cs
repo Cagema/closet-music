@@ -22,7 +22,7 @@ class RouteAudio
     [DllImport("combase.dll", ExactSpelling = true, PreserveSig = true)]
     static extern int WindowsDeleteString(IntPtr hstring);
 
-    // Vtable WinRT-интерфейса: 20 методов перед нужными — поэтому заглушки.
+    // Vtable WinRT-интерфейса: 19 заглушек, затем Set, Get, Clear.
     [ComImport, Guid("ab3d4648-e242-459f-b02f-541c70306324"),
      InterfaceType((ComInterfaceType)3)]  // InterfaceIsIInspectable
     interface IAudioPolicyConfigFactory
@@ -46,7 +46,6 @@ class RouteAudio
         int __incomplete__GetCurrentChatApplications();
         int __incomplete__add_ChatContextChanged();
         int __incomplete__remove_ChatContextChanged();
-        int __incomplete__GetDefaultAudioEndpointForProcess();  // появился в новых сборках Win11
 
         [PreserveSig] int SetPersistedDefaultAudioEndpoint(uint processId, int flow, int role,
                                                            IntPtr deviceId);
@@ -92,6 +91,16 @@ class RouteAudio
                 {
                     uint pid = uint.Parse(args[1]);
                     string devId = args[2];
+                    int flow = args.Length > 3 ? int.Parse(args[3]) : 0;
+                    int role = args.Length > 4 ? int.Parse(args[4]) : 1;
+                    // Native API wants the PnP device interface path, not the
+                    // bare MMDevice id returned by IMMDevice::GetId().
+                    const string token = @"\\?\SWD#MMDEVAPI#";
+                    const string renderSuffix = "#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+                    const string captureSuffix = "#{2eef81be-33fa-4800-9670-1cd474972c3f}";
+                    if (!devId.StartsWith(token, StringComparison.OrdinalIgnoreCase)) {
+                        devId = token + devId + (flow == 0 ? renderSuffix : captureSuffix);
+                    }
                     IntPtr hdev;
                     int hr = WindowsCreateString(devId, devId.Length, out hdev);
                     if (hr != 0)
@@ -101,9 +110,9 @@ class RouteAudio
                     }
                     try
                     {
-                        // eRender = 0, eMultimedia = 1
-                        hr = factory.SetPersistedDefaultAudioEndpoint(pid, 0, 1, hdev);
-                        Console.WriteLine("set pid=" + pid + " -> " + devId + " : 0x" + hr.ToString("X8"));
+                        hr = factory.SetPersistedDefaultAudioEndpoint(pid, flow, role, hdev);
+                        Console.WriteLine("set pid=" + pid + " flow=" + flow + " role=" + role +
+                                          " -> " + devId + " : 0x" + hr.ToString("X8"));
                         return hr == 0 ? 0 : 1;
                     }
                     finally { WindowsDeleteString(hdev); }
@@ -113,13 +122,37 @@ class RouteAudio
                     uint pid = uint.Parse(args[1]);
                     string dev;
                     int hr = factory.GetPersistedDefaultAudioEndpoint(pid, 0, 1, out dev);
+                    if (!string.IsNullOrEmpty(dev)) {
+                        const string token = @"\\?\SWD#MMDEVAPI#";
+                        int at = dev.IndexOf(token, StringComparison.OrdinalIgnoreCase);
+                        if (at >= 0) dev = dev.Substring(at + token.Length);
+                        int suffix = dev.IndexOf("#{e6327cad", StringComparison.OrdinalIgnoreCase);
+                        if (suffix >= 0) dev = dev.Substring(0, suffix);
+                    }
                     Console.WriteLine("get pid=" + pid + " : 0x" + hr.ToString("X8") + " -> " + dev);
                     return hr == 0 ? 0 : 1;
                 }
                 case "clear":
                 {
+                    uint pid = uint.Parse(args[1]);
+                    int flow = args.Length > 2 ? int.Parse(args[2]) : 0;
+                    int role = args.Length > 3 ? int.Parse(args[3]) : -1;
+                    int firstFailure = 0;
+                    bool any = false;
+                    for (int r = 0; r < 3; ++r) {
+                        if (role >= 0 && r != role) continue;
+                        int rhr = factory.SetPersistedDefaultAudioEndpoint(pid, flow, r, IntPtr.Zero);
+                        if (rhr == 0) any = true;
+                        else if (firstFailure == 0) firstFailure = rhr;
+                    }
+                    Console.WriteLine("clear pid=" + pid + " flow=" + flow + " : 0x" +
+                                      (any ? 0 : firstFailure).ToString("X8"));
+                    return any ? 0 : 1;
+                }
+                case "clearall":
+                {
                     int hr = factory.ClearAllPersistedApplicationDefaultEndpoints();
-                    Console.WriteLine("clear : 0x" + hr.ToString("X8"));
+                    Console.WriteLine("clearall : 0x" + hr.ToString("X8"));
                     return hr == 0 ? 0 : 1;
                 }
                 default:

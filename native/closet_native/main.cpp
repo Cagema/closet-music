@@ -47,6 +47,7 @@ int RunCli(int argc, wchar_t** argv) {
     int preset = 4;
     float level = 0.0f;
     double seconds = 0.0;
+    CaptureMode mode = CaptureMode::Process;
 
     for (int i = 1; i < argc; ++i) {
         std::wstring arg = argv[i];
@@ -77,11 +78,15 @@ int RunCli(int argc, wchar_t** argv) {
         else if (arg == L"--name" && i + 1 < argc) name = argv[++i];
         else if (arg == L"--preset" && i + 1 < argc) preset = PresetId(argv[++i]);
         else if (arg == L"--level" && i + 1 < argc) level = static_cast<float>(_wtof(argv[++i]));
+        else if (arg == L"--mode" && i + 1 < argc) {
+            const std::wstring value = argv[++i];
+            mode = value == L"cable" ? CaptureMode::Cable : CaptureMode::Process;
+        }
         else if (arg == L"--seconds" && i + 1 < argc) seconds = _wtof(argv[++i]);
         else if (arg == L"--help" || arg == L"-h") {
             wprintf(L"usage: closet_native.exe [--list] [--pid N|--name NAME] "
                     L"[--preset bathroom|kitchen|hallway|neighbor_wall|club_toilet] "
-                    L"[--level DB] [--seconds N]\n");
+                    L"[--level DB] [--mode process|cable] [--seconds N]\n");
             return 0;
         }
     }
@@ -94,13 +99,14 @@ int RunCli(int argc, wchar_t** argv) {
 
     NativeEngine engine;
     std::wstring error;
-    if (!engine.Start(pid, name, preset, level, error)) {
+    if (!engine.Start(pid, name, preset, level, mode, error)) {
         wprintf(L"start failed: %s\n", error.c_str());
         return 1;
     }
-    wprintf(L"playing %s -> %s (%d Hz), preset=%s, level=%.1f dB\n",
+    wprintf(L"playing %s -> %s (%d Hz), preset=%s, level=%.1f dB, mode=%s\n",
             engine.process_name().c_str(), engine.output_name().c_str(),
-            engine.sample_rate(), PresetName(preset), level);
+            engine.sample_rate(), PresetName(preset), level,
+            mode == CaptureMode::Cable ? L"cable" : L"process");
 
     const auto started = std::chrono::steady_clock::now();
     while (engine.running()) {
@@ -139,6 +145,7 @@ int RunWatchdog(int argc, wchar_t** argv) {
     HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, parent_pid);
     if (!parent) {
         RecoverDuckedVolume();
+        RecoverRoutedEndpoint();
         ReleaseMutex(mutex);
         CloseHandle(mutex);
         return 0;
@@ -148,9 +155,13 @@ int RunWatchdog(int argc, wchar_t** argv) {
         const DWORD wait = WaitForSingleObject(parent, 1000);
         if (wait == WAIT_OBJECT_0) {
             RecoverDuckedVolume();
+            RecoverRoutedEndpoint();
             break;
         }
-        if (wait == WAIT_FAILED || !DuckStateExists()) break;
+        if (wait == WAIT_FAILED ||
+            (!DuckStateExists() && !RouteStateExists())) {
+            break;
+        }
     }
 
     CloseHandle(parent);
