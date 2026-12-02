@@ -469,7 +469,7 @@ bool NativeEngine::Start(DWORD pid, const std::wstring& process_name, int preset
     dsp_ = std::make_unique<closet::StreamRoomDsp>(
         sample_rate_, 2, static_cast<closet::PresetId>(preset_id));
     dsp_->set_input_gain_db(kDuckCompensationDb);
-    dsp_->set_params({static_cast<closet::PresetId>(preset_id), -std::abs(level_db),
+    dsp_->set_params({static_cast<closet::PresetId>(preset_id), level_db,
                       true, true});
 
     capture_ = std::make_unique<ProcessCapture>(
@@ -526,7 +526,7 @@ void NativeEngine::Stop() {
 void NativeEngine::Update(int preset_id, float level_db) {
     std::lock_guard<std::mutex> lock(dsp_mutex_);
     if (dsp_) {
-        dsp_->set_params({static_cast<closet::PresetId>(preset_id), -std::abs(level_db),
+        dsp_->set_params({static_cast<closet::PresetId>(preset_id), level_db,
                           true, true});
     }
 }

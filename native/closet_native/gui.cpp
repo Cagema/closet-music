@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cwctype>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <thread>
@@ -38,6 +40,8 @@ constexpr int kPad = 24;
 constexpr int kSideW = 240;
 constexpr int kGap = 20;
 constexpr int kRightX = kPad + kSideW + kGap;
+constexpr int kLevelMin = -12;
+constexpr int kLevelMax = 12;
 
 COLORREF C(UINT32 rgb) {
     return RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
@@ -216,6 +220,39 @@ struct AppState {
     int hover = 0;
     std::wstring output_name;
 };
+
+std::wstring SettingsPath() {
+    const DWORD size = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
+    if (size == 0) return L"";
+    std::wstring buffer(size, L'\0');
+    const DWORD written = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer.data(), size);
+    if (written == 0 || written >= size) return L"";
+    buffer.resize(written);
+    std::filesystem::path dir = std::filesystem::path(buffer) / L"ClosetMusic";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return (dir / L"settings.ini").wstring();
+}
+
+void LoadSettings(AppState& app) {
+    const std::wstring path = SettingsPath();
+    if (path.empty()) return;
+    wchar_t value[32] = {};
+    GetPrivateProfileStringW(L"ui", L"preset", L"4", value, 32, path.c_str());
+    const int preset = _wtoi(value);
+    if (preset >= 0 && preset <= 4) app.preset = preset;
+    GetPrivateProfileStringW(L"ui", L"level_db", L"0", value, 32, path.c_str());
+    app.level = std::clamp(_wtoi(value), kLevelMin, kLevelMax);
+}
+
+void SaveSettings(const AppState& app) {
+    const std::wstring path = SettingsPath();
+    if (path.empty()) return;
+    const std::wstring preset = std::to_wstring(app.preset);
+    const std::wstring level = std::to_wstring(app.level);
+    WritePrivateProfileStringW(L"ui", L"preset", preset.c_str(), path.c_str());
+    WritePrivateProfileStringW(L"ui", L"level_db", level.c_str(), path.c_str());
+}
 
 struct Layout {
     RECT source;
@@ -422,17 +459,27 @@ void DrawSidebar(AppState& app, const Layout& l) {
         }
     }
 
-    Text(dc, L"ТИШЕ НА", app.gfx.label, {kPad, 394, kPad + 120, 410}, kDim);
+    Text(dc, L"ГРОМКОСТЬ", app.gfx.label, {kPad, 394, kPad + 120, 410}, kDim);
     wchar_t level[32];
-    swprintf_s(level, L"%d дБ", app.level);
+    if (app.level > 0) {
+        swprintf_s(level, L"+%d дБ", app.level);
+    } else {
+        swprintf_s(level, L"%d дБ", app.level);
+    }
     Text(dc, level, app.gfx.small_text,
          {kPad + kSideW - 100, 392, kPad + kSideW, 410}, kInk,
          DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
 
     const int track_y = 431;
+    const int zero_x = kPad + (0 - kLevelMin) * kSideW / (kLevelMax - kLevelMin);
+    const int knob_x = kPad + (app.level - kLevelMin) * kSideW / (kLevelMax - kLevelMin);
     Line(dc, kPad, track_y, kPad + kSideW, track_y, app.gfx.muted_pen);
-    const int knob_x = kPad + app.level * kSideW / 18;
-    Line(dc, kPad, track_y, knob_x, track_y, app.gfx.amber_pen);
+    Line(dc, zero_x, track_y - 5, zero_x, track_y + 5, app.gfx.muted_pen);
+    if (knob_x >= zero_x) {
+        Line(dc, zero_x, track_y, knob_x, track_y, app.gfx.amber_pen);
+    } else {
+        Line(dc, knob_x, track_y, zero_x, track_y, app.gfx.amber_pen);
+    }
     HGDIOBJ old = SelectObject(dc, app.gfx.amber);
     Ellipse(dc, knob_x - 6, track_y - 6, knob_x + 6, track_y + 6);
     SelectObject(dc, old);
@@ -623,7 +670,8 @@ void RefreshSources(AppState& app) {
 
 void UpdateLevel(AppState& app, int x) {
     const float t = std::clamp(static_cast<float>(x - kPad) / kSideW, 0.0f, 1.0f);
-    app.level = static_cast<int>(std::lround(t * 18.0f));
+    app.level = static_cast<int>(std::lround(
+        kLevelMin + t * static_cast<float>(kLevelMax - kLevelMin)));
     if (app.engine.running()) app.engine.Update(app.preset, static_cast<float>(app.level));
 }
 
@@ -761,6 +809,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
                 reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);
             created->hwnd = hwnd;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(created));
+            LoadSettings(*created);
             created->output_name = DefaultOutputName();
             RefreshSources(*created);
             if (!created->gfx.Create(hwnd)) return -1;
@@ -834,6 +883,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
                 if (app->engine.running()) {
                     app->engine.Update(app->preset, static_cast<float>(app->level));
                 }
+                SaveSettings(*app);
                 InvalidateRect(hwnd, nullptr, FALSE);
             } else if (hit == 30) {
                 app->dragging = true;
@@ -847,7 +897,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             return 0;
         }
         case WM_LBUTTONUP: {
-            if (app) app->dragging = false;
+            if (app) {
+                if (app->dragging) SaveSettings(*app);
+                app->dragging = false;
+            }
             ReleaseCapture();
             return 0;
         }
@@ -911,7 +964,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         }
         case WM_ENDSESSION:
         case WM_CLOSE: {
-            if (app) app->engine.Stop();
+            if (app) {
+                SaveSettings(*app);
+                app->engine.Stop();
+            }
             if (message == WM_CLOSE) DestroyWindow(hwnd);
             return 0;
         }
